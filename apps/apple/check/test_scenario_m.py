@@ -2,8 +2,8 @@
 
 KYO-991 changed which session the app follows when a session it followed live is found ended
 beside a live one. Scenario L could not show the stall that change was made for: it suspends
-the app, which keeps its connections open, and the server's stream then tells the app of the
-new session as soon as it runs again. This scenario cuts the connection instead, as a laptop's
+the app, which keeps its connections open, and KYO-991 found that the server's stream then
+tells the app of the new session as soon as it runs again. This scenario cuts the connection instead, as a laptop's
 is cut when it sleeps or loses its network, so that the app comes back to a server whose
 session it followed has ended and whose new session it has never been told of.
 
@@ -11,14 +11,30 @@ It needs the guest arrangement: the check build in a macOS guest under Tart and 
 server on this Mac, offered in the guest through an SSH tunnel (``harness.Tunnel``), and the
 app driven through a relay of its channel (``harness.RelayedChannel``). It runs only from
 ``scripts/app-check-in-vm.sh cut-connection``, which builds the check build in the guest and
-sets ``KYOSEI_CHECK_GUEST``; elsewhere it is skipped. It is run once for each of two cuts:
+sets ``KYOSEI_CHECK_GUEST``; elsewhere it is skipped. It is run for each of two cuts:
 
 - ``interface``: the guest's network interface is taken down. The app finds its network path
   unsatisfied and its requests time out; the tunnel does not outlast the cut.
 - ``tunnel``: the tunnel's ssh is killed, so that the app's connections are refused.
 
+and for each of two ways the app comes to follow the session that is cut:
+
+- ``at-launch``: the app is started on the project and follows its live session, having been
+  given none. The app then holds no chosen session, and when it reads the project again it
+  takes whichever session is live, with or without KYO-991's change.
+- ``after-an-ended-one``: while the app is connected, the session it follows ends and another
+  is started, which the app follows as KYO-966 made it (``laterLiveSession``); that session is
+  the one cut. The app then holds it as the chosen session, as it also does for a session
+  started from its Start button, opened from History or from a link, or reached by ``/clear``
+  or ``/resume``. Measured at KYO-1007: with KYO-991's change to ``SessionFeed.swift`` reverted,
+  this case shows the ended session and does not follow the new one, and ``at-launch`` follows
+  it in both builds.
+
 The steps, each an assertion:
 
+- M.reached (``after-an-ended-one`` only): with the app connected, the session it follows ends,
+  the app shows it ended, and it follows the session started next, which is the one called
+  first below.
 - M.before: the app follows the first session, and a prompt sent from it is in its chat.
 - M.cut: the connection is cut, the tunnel is gone, and the app's connection log records the
   loss of its session's stream.
@@ -87,20 +103,22 @@ def _stream_lost(lines: list[str]) -> bool:
     return any(" stream of " in line and " lost: " in line for line in lines)
 
 
+@pytest.mark.parametrize("reached", ["at-launch", "after-an-ended-one"])
 @pytest.mark.parametrize("cut", ["interface", "tunnel"])
 def test_scenario_m_the_connection_is_cut_while_one_session_ends_and_another_starts(
-    run: harness.Run, results, cut: str
+    run: harness.Run, results, cut: str, reached: str
 ) -> None:
     work = Path(os.environ["KYOSEI_CHECK_GUEST_WORK"])
     guest = harness.Guest(GUEST)
-    folder = conftest.OUT / f"M-{cut}"
+    case = f"{cut}-{reached}"
+    folder = conftest.OUT / f"M-{case}"
     folder.mkdir(parents=True)
     project = seed_project(run, "drift", "DRF", line="Drift reef")
     run.use_script(SCRIPT)
     server = harness.start_server(run, project)
     results.server_version = server.version
     first = server.start_session()["row"]["session_id"]
-    title = f"The connection cut while a session ends ({cut})"
+    title = f"The connection cut while a session ends ({cut}; followed {reached})"
     scenario = harness.Scenario("M", title, conftest.OUT)
     results.scenarios.append(scenario)
     tunnel = harness.Tunnel(run, guest, server)
@@ -108,7 +126,7 @@ def test_scenario_m_the_connection_is_cut_while_one_session_ends_and_another_sta
     interface_down = False
     driver = None
     app = None
-    measured: dict[str, Any] = {"cut": cut, "first": first}
+    measured: dict[str, Any] = {"cut": cut, "reached": reached, "first": first}
     try:
         measured["tunnel_opened_in"] = tunnel.open()
         (folder / "app.json").write_text(
@@ -139,7 +157,35 @@ def test_scenario_m_the_connection_is_cut_while_one_session_ends_and_another_sta
         window = Window(app)
         window.loaded()
         window.make_key()
-        window.page.wait("the chat to follow the first session", FOLLOWING, deadline=40)
+        window.page.wait("the chat to follow the project's session", FOLLOWING, deadline=40)
+        if reached == "after-an-ended-one":
+            ended = first
+            run.tmux("send-keys", "-t", "=DRF:", "/exit", "Enter")
+            harness.poll(
+                "the server to stop listing the session as live",
+                lambda: server.live_session() is None,
+                deadline=30,
+            )
+            shown_ended = bool(
+                window.page.wait(
+                    "the app to show the session ended",
+                    "return document.body.classList.contains('ended');",
+                    deadline=30,
+                )
+            )
+            status, answered = server.ask("POST", "orchestrator/start", {})
+            assert status == 200, answered
+            first = harness.poll("the server to list the next session", server.live_session,
+                                 deadline=30)["session_id"]  # fmt: skip
+            measured.update(ended_while_connected=ended, first=first)
+            window.page.wait("the chat to follow the next session", FOLLOWING, deadline=40)
+            scenario.check(
+                "M.reached",
+                "With the app connected, the session it follows ends, the app shows it ended, "
+                "and it follows the session started next.",
+                shown_ended and first != ended,
+                {"ended": ended, "followed": first},
+            )
         type_and_send(window.page, BEFORE)
         window.page.wait(
             "the prompt in the chat",
@@ -153,7 +199,7 @@ def test_scenario_m_the_connection_is_cut_while_one_session_ends_and_another_sta
             "The app follows the first session, and a prompt sent from it is in its chat.",
             holds[-1:] == [first],
             {"first": first, "holds": holds},
-            look=f"{cut}-before",
+            look=f"{case}-before",
         )
         # Time for the session's stream to be open again after the prompt's turn.
         time.sleep(2.0)
@@ -202,7 +248,7 @@ def test_scenario_m_the_connection_is_cut_while_one_session_ends_and_another_sta
             second != first,
             {"first": first, "second": second},
         )
-        scenario.snapshot(f"{cut}-cut")
+        scenario.snapshot(f"{case}-cut")
 
         if interface is not None:
             measured["interface_up"] = guest.set_interface(interface, up=True)
@@ -250,14 +296,14 @@ def test_scenario_m_the_connection_is_cut_while_one_session_ends_and_another_sta
                 "second": second,
                 "connection_log_from_the_cut": log,
             },
-            look=f"{cut}-after",
+            look=f"{case}-after",
         )
         scenario.finish()
     except Exception as failure:
         scenario.error = f"{type(failure).__name__}: {failure}"
         if app is not None:
             with contextlib.suppress(harness.CheckError, OSError):
-                scenario.snapshot(f"{cut}-at-failure")
+                scenario.snapshot(f"{case}-at-failure")
         raise
     finally:
         if interface is not None and interface_down:
@@ -277,7 +323,7 @@ def test_scenario_m_the_connection_is_cut_while_one_session_ends_and_another_sta
             (folder / "serve.log").write_text(server.log.read_text("utf-8"), "utf-8")
         if scenario.seconds is None:
             scenario.finish()
-        results.measurements[f"scenario_M_{cut}"] = measured
+        results.measurements[f"scenario_M_{case}"] = measured
     failed = [f"{a.id}: {a.text} ({a.detail})" for a in scenario.failed()]
     assert not failed, "\n".join(failed)
     assert measured["key_removed_from_guest"], "the run's key is still in the guest"
