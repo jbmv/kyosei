@@ -685,6 +685,7 @@ Dates are UTC, so a record completed in the evening west of Greenwich can carry 
 
 - **2026-12-03** — `KYO-1004` (bug) — kyo serve's log is not bounded and holds one line for every polled read
 - **2026-12-03** — `KYO-1003` (bug) — A project whose store cannot be opened closes a session request without an answer
+- **2026-12-03** — `KYO-1001` (task) — A change of screen state redraws only the chat's last turn
 - **2026-12-03** — `KYO-999` (bug) — The preview of a sent prompt lacks the links and images the landed turn shows
 - **2026-12-03** — `KYO-998` (bug) — A path under a session's scratchpad directory written in a reply is not a link a client on another machine can open
 - **2026-12-03** — `KYO-997` (task) — The Mac app's check harness can run inside a macOS guest
