@@ -66,6 +66,8 @@ logged:
 # (apps/apple/check/frontmost.py), each step is named among the samples, and the target fails
 # if a process of the run was in front at any of them. The tmux variables are dropped so that
 # nothing the target starts is pointed at the tmux server it was run from.
+# KYO-997: scripts/app-check-in-vm.sh runs this target on the committed tree inside a macOS
+# guest under Tart, with no window on this Mac, and copies its result back.
 app-check: $(STAMP)
 	@out="$${KYOSEI_CHECK_OUT:-$$(pwd)/apps/apple/.build/check-run}"; \
 	front="$$out/frontmost.jsonl"; mkdir -p "$$out"; : > "$$front"; \
