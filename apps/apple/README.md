@@ -40,6 +40,13 @@ adds the following.
 - **Held prompts.** A prompt sent while the agent is in a turn is held by the server and
   delivered when the session's screen is idle. Until then it can be taken back or sent at
   once.
+- **The preview of a sent prompt.** A prompt sent to an idle session is drawn at once, dimmed,
+  before the session's transcript has it. The preview is built with the functions that draw
+  the turn when it lands: the paths in its words are linked, the record and file anchors held
+  on its paragraphs are drawn as the chips of the turn, and an image attached in the composer
+  is drawn from the bytes the composer already holds, with no request to the server. A chip's
+  words are those the composer held, so a selection inside an anchored file shows as the
+  anchor's first words until the turn lands.
 
 All of these need a device token with the `send` permission, and anchors and tags need
 `notes` as well; [Running it](#running-it) describes the token. The sections below describe
