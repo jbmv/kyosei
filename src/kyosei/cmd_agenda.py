@@ -3,7 +3,19 @@
 A session has one ordered list of items. The person writes theirs from a device, through
 ``kyo serve`` (:mod:`kyosei.serve_agenda`); the orchestrator writes its own with this command,
 from the session's shell. Each item carries its text, who wrote it, whether it is checked, and
-when it was added and last changed.
+when it was added and last changed. An item of the person's may also carry an ``anchor``: one
+place to go back to, in a session's chat, in a record, or in lines of a served file (KYO-996).
+
+AN ANCHOR is stored in the shape the app's composer gives the anchor of an unsent prompt's
+paragraph, which the page draws and opens as it does that one: ``{"kind": "anchor", "key",
+"session", "start", "end", "words"}`` for a range of a prompt (``key`` ``t:<uuid>``) or a reply
+(``r:<message>``) of a session, ``{"kind": "record", "id", "words"}``, and ``{"kind": "path",
+"root", "path", "lines", "words"}`` with an optional ``chars`` and ``session``. It is a pointer
+the person follows, not a note's anchor: nothing here reads a transcript or a file, and no
+digest is computed, so a list is saved without the store and without access to transcripts.
+A device's save that leaves ``anchor`` out keeps the item's anchor, so that a device that does
+not draw anchors cannot remove one; ``"anchor": null`` removes it. The orchestrator's items
+take no anchor from a device, as they take no edit.
 
 WHO MAY CHANGE WHAT. The orchestrator may edit, check, uncheck, remove and reorder any item.
 A device may add an item as the person and change or remove one the person wrote; it may not
@@ -29,8 +41,8 @@ and only when that session already has a list, and none of them able to fail its
 - ``kyo accept`` adds one item for closing the wave, unless ``--close`` finished every record
   it covers; ``kyo close-wave`` checks it when it has closed its records.
 - ``kyo check-build --hook``, the prompt hook, prints the unchecked items with who wrote each
-  (:func:`prompt_lines`) at the session's first prompt and afterwards only when they differ
-  from what the session was last shown (KYO-875).
+  and what each is anchored to (:func:`prompt_lines`) at the session's first prompt and
+  afterwards only when they differ from what the session was last shown (KYO-875).
 - ``kyo sessions --hook`` at ``Stop`` announces the person's unchecked items to the person when
   they differ from what the session's last stop announced (KYO-875), and
   says when dispatches are in flight and the list holds nothing of the orchestrator's, once
@@ -75,6 +87,15 @@ ACTIONS = ("list", "add", "edit", "check", "uncheck", "remove", "move")
 #: without limit: the prompt hook prints every unchecked item on every turn.
 MAX_ITEMS = 100
 MAX_TEXT = 500
+#: The most an item's anchor may hold, as JSON: a pointer and the few words that name it.
+MAX_ANCHOR = 2000
+
+#: Each kind of anchor an item may carry, and the keys it takes (module docstring).
+ANCHOR_KEYS = {
+    "anchor": frozenset({"kind", "key", "session", "start", "end", "words", "exact"}),
+    "record": frozenset({"kind", "id", "words"}),
+    "path": frozenset({"kind", "root", "path", "session", "lines", "chars", "words"}),
+}
 
 #: What an item written by a command is for (``for`` on the item), so the command that
 #: finishes that work can find the item it checks.
@@ -167,7 +188,102 @@ def public_item(item: dict) -> dict:
         "added_at": item.get("added_at"),
         "changed_at": item.get("changed_at"),
         "for": item.get("for"),
+        "anchor": item.get("anchor"),
     }
+
+
+def _whole(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _pair(value: object, least: int) -> bool:
+    return (
+        isinstance(value, list)
+        and len(value) == 2
+        and all(_whole(n) and n >= least for n in value)
+        and value[0] <= value[1]
+    )
+
+
+def anchor_of(raw: object, where: str) -> dict | None:
+    """An anchor a device sent, as it is stored; None for ``null``. :class:`BadItems` names
+    what is wrong with one that is not an anchor (module docstring)."""
+    if raw is None:
+        return None
+    shapes = "; ".join(
+        f"{kind} takes {', '.join(sorted(keys - {'kind'}))}" for kind, keys in ANCHOR_KEYS.items()
+    )
+    if not isinstance(raw, dict) or raw.get("kind") not in ANCHOR_KEYS:
+        raise BadItems(
+            f'{where} must be null or an object whose "kind" is anchor, record or path '
+            f"({shapes})"
+        )
+    kind = raw["kind"]
+    extra = sorted(set(raw) - ANCHOR_KEYS[kind])
+    words = raw.get("words")
+    if extra or not isinstance(words, str) or len(words) > MAX_TEXT:
+        raise BadItems(
+            f"{where} is a {kind} anchor, which takes {', '.join(sorted(ANCHOR_KEYS[kind]))}"
+            f" and needs \"words\" of at most {MAX_TEXT} characters"
+            + (f"; it also has {', '.join(extra)}" if extra else "")
+        )
+
+    def need(ok: bool, what: str) -> None:
+        if not ok:
+            raise BadItems(f"{where}: {what}")
+
+    if kind == "anchor":
+        key, session = raw.get("key"), raw.get("session")
+        need(
+            isinstance(key, str) and re.fullmatch(r"[tr]:\S{1,200}", key) is not None,
+            '"key" names a prompt as t:<uuid> or a reply as r:<message id>',
+        )
+        need(isinstance(session, str) and _SESSION_FILE.match(session) is not None,
+             '"session" is the id of the session the prompt or reply is in')
+        start, end = raw.get("start"), raw.get("end")
+        need(_whole(start) and _whole(end) and 0 <= start < end,
+             '"start" and "end" are whole numbers with 0 <= start < end')
+        need(isinstance(raw.get("exact", False), bool), '"exact" is true or false')
+    elif kind == "record":
+        target = raw.get("id")
+        need(isinstance(target, str) and re.fullmatch(r"\S{1,100}", target) is not None,
+             '"id" is the id of a record or of a part of one, as KYO-12.c3')
+    else:
+        root, path = raw.get("root"), raw.get("path")
+        need(isinstance(root, str) and bool(root) and len(root) <= 200,
+             '"root" names the served root the file is in')
+        need(isinstance(path, str) and bool(path) and len(path) <= 1000,
+             '"path" is the file\'s path within its root')
+        need(_pair(raw.get("lines"), 1), '"lines" is [first, last], counted from 1')
+        need("chars" not in raw or _pair(raw["chars"], 0), '"chars" is [start, end]')
+        need("session" not in raw or isinstance(raw["session"], str), '"session" is a string')
+    anchor = {key: raw[key] for key in sorted(raw)}
+    size = len(json.dumps(anchor, ensure_ascii=False).encode("utf-8"))
+    need(size <= MAX_ANCHOR, f"an anchor holds at most {MAX_ANCHOR} bytes, and this one {size}")
+    return anchor
+
+
+def anchor_label(anchor: object) -> str:
+    """What an item is anchored to, in a few words for one line of text (KYO-996)."""
+    if not isinstance(anchor, dict):
+        return "a place"
+    kind = anchor.get("kind")
+    words = str(anchor.get("words") or "").strip()
+    quoted = f': "{" ".join(words.split()[:8])}{"…" if len(words.split()) > 8 else ""}"'
+    if kind == "record":
+        return f"record {anchor.get('id')}"
+    if kind == "path":
+        lines = anchor.get("lines") or [0, 0]
+        span = f"line {lines[0]}" if lines[0] == lines[-1] else f"lines {lines[0]}-{lines[-1]}"
+        return f"{anchor.get('path')} {span} ({anchor.get('root')})"
+    key = str(anchor.get("key") or "")
+    what = "a reply" if key.startswith("r:") else "a prompt"
+    return f"{what} in session {str(anchor.get('session') or '')[:8]}{quoted if words else ''}"
+
+
+def _anchored(item: dict) -> str:
+    """The end of an item's line that says what it is anchored to; empty when it is not."""
+    return f" (anchored to {anchor_label(item['anchor'])})" if item.get("anchor") else ""
 
 
 # ------------------------------------------------------------------------ writing
@@ -284,6 +400,8 @@ def _device_items(sent: object) -> list[dict]:
             if not isinstance(item["id"], str) or item["id"] in seen:
                 raise BadItems(f"items[{index}].id must be a string that names one item once")
             seen.add(item["id"])
+        if "anchor" in item:
+            item["anchor"] = anchor_of(item["anchor"], f"items[{index}].anchor")
     return sent
 
 
@@ -291,8 +409,9 @@ def merge_from_device(document: dict, sent: object, at: str) -> bool:
     """Make the stored list the one a device sent, as far as a device may; True if it changed.
 
     The sent list is the whole list in the order the person sees it. An item with no ``id``
-    is added as the person's. An item of the person's takes the sent text and check. An item
-    of the orchestrator's must be sent as it is stored: a different text or check, or its
+    is added as the person's. An item of the person's takes the sent text, check and anchor;
+    an item sent without the ``anchor`` key keeps the anchor it holds. An item of the
+    orchestrator's must be sent as it is stored: a different text, check or anchor, or its
     absence, is :class:`Forbidden`.
     """
     items = _device_items(sent)
@@ -316,16 +435,27 @@ def merge_from_device(document: dict, sent: object, at: str) -> bool:
         if held is None:
             if checked:
                 raise BadItems(f"items[{index}] is new, so it cannot arrive checked")
-            merged.append(new_item(document, text, PERSON, at))
+            added = new_item(document, text, PERSON, at)
+            if item.get("anchor") is not None:
+                added["anchor"] = item["anchor"]
+            merged.append(added)
             changed = True
             continue
-        if text != held["text"] or checked != bool(held.get("checked")):
+        anchor = item["anchor"] if "anchor" in item else held.get("anchor")
+        if (
+            text != held["text"]
+            or checked != bool(held.get("checked"))
+            or anchor != held.get("anchor")
+        ):
             if held["author"] == ORCHESTRATOR:
                 raise Forbidden(
-                    f"item {held['id']} is the orchestrator's, and a device may not edit or "
-                    "check it; GET the list and PUT it with that item as it was read"
+                    f"item {held['id']} is the orchestrator's, and a device may not edit, "
+                    "check or anchor it; GET the list and PUT it with that item as it was read"
                 )
             held = {**held, "text": text, "checked": checked, "changed_at": at}
+            held.pop("anchor", None)
+            if anchor is not None:
+                held["anchor"] = anchor
             changed = True
         merged.append(held)
     if [item["id"] for item in merged] != [item["id"] for item in document["items"]]:
@@ -408,7 +538,7 @@ def _place(document: dict, item: dict, position: int | None) -> None:
 
 def _line(item: dict) -> str:
     box = "[x]" if item.get("checked") else "[ ]"
-    return f"  {box} {item['id']:>3}  {item['author']:<12}  {item['text']}"
+    return f"  {box} {item['id']:>3}  {item['author']:<12}  {item['text']}{_anchored(item)}"
 
 
 def cmd_agenda(ctx: Context, args: Namespace) -> Output:
@@ -655,11 +785,16 @@ def _quietly_read(environ: dict[str, str], session_id: str | None) -> dict | Non
 SHOWN = "agenda-shown"
 
 
-def _digest(items: list[dict]) -> str:
-    """A digest of the items' ids, authors and texts; a check or an edit changes it."""
+def _digest(items: list[dict], anchors: bool = False) -> str:
+    """A digest of the items' ids, authors and texts, and with ``anchors`` of what each is
+    anchored to, as the prompt hook prints it; a check or an edit changes it."""
     import hashlib
 
-    rows = [[str(i.get("id")), str(i.get("author")), str(i.get("text"))] for i in items]
+    rows = [
+        [str(i.get("id")), str(i.get("author")), str(i.get("text"))]
+        + ([_anchored(i)] if anchors and i.get("anchor") else [])
+        for i in items
+    ]
     return hashlib.sha256(json.dumps(rows, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
 
 
@@ -705,7 +840,7 @@ def _changed_since_shown(
     """
     if not session_id:
         return bool(items)
-    digest = _digest(items)
+    digest = _digest(items, anchors=which == "prompt")
     changed = digest != (_shown(environ, session_id, which) or _digest([]))
     if changed:
         _remember_shown(environ, session_id, which, digest)
@@ -720,7 +855,7 @@ def prompt_lines(environ: dict[str, str], session_id: str | None) -> list[str]:
     if not _changed_since_shown(environ, session_id, "prompt", waiting) or not waiting:
         return []
     return ["session list, unchecked (`kyo agenda`):"] + [
-        f"  {item['id']} {item['author']}: {item['text']}" for item in waiting
+        f"  {item['id']} {item['author']}: {item['text']}{_anchored(item)}" for item in waiting
     ]
 
 
@@ -859,6 +994,10 @@ def carry_lines(
                     continue
                 added = new_item(document, item["text"], PERSON, at)
                 added["added_at"] = item.get("added_at") or at
+                # The anchor names its session, so it opens its place from the new list
+                # once the session it was made in has ended (KYO-996).
+                if item.get("anchor"):
+                    added["anchor"] = item["anchor"]
                 document["items"].append(added)
                 changed = True
             return changed
@@ -875,7 +1014,7 @@ def carry_lines(
     lines = [f"the previous session ({previous_id[:8]}) left {len(left)} unchecked on its list:"]
     for item in left:
         carried = " (carried into this session's list)" if item["author"] == PERSON else ""
-        lines.append(f"  {item['author']}: {item['text']}{carried}")
+        lines.append(f"  {item['author']}: {item['text']}{_anchored(item)}{carried}")
     lines.append("  `kyo agenda` prints this session's list")
     return lines
 

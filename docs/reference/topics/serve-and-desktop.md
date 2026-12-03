@@ -1219,12 +1219,19 @@ names it.
 Each item has an `id`, its `text`, its `author` (`person` or `orchestrator`), whether it is
 `checked`, and `added_at` and `changed_at`. An item's author is the side that added it and
 does not change. An item a command added also carries `for`, naming the dispatch or the wave
-it stands for.
+it stands for. Each item also has an `anchor`, null unless the person anchored the item to a
+place to return to (KYO-996). An anchor has the shape the Mac app's composer gives the anchor
+of a prompt's paragraph: `{"kind": "anchor", "key", "session", "start", "end", "words"}` for
+words of a prompt (`key` `t:<uuid>`) or a reply (`key` `r:<message id>`) of a session, counted
+in code points, with an optional `exact`; `{"kind": "record", "id", "words"}` for a record or a
+part of one; and `{"kind": "path", "root", "path", "lines", "words"}` for lines of a served
+file, with an optional `chars` and `session`. It is a pointer that a client opens, and the
+server reads no transcript or file to store it.
 
 | Route | Method | Purpose |
 |---|---|---|
 | `agenda` | GET | The items, or `items: []` and `etag: null` when the session has no list |
-| `agenda` | PUT | Save the list as the person: `{"items": [{"id": ..., "text": ..., "checked": ...}, ...]}` |
+| `agenda` | PUT | Save the list as the person: `{"items": [{"id": ..., "text": ..., "checked": ..., "anchor": ...}, ...]}` |
 
 The route is under `/v1/projects/<name>/sessions/<id>/` and stands where the draft routes
 stand: a device token with the `send` permission, no query string, and a project that has
@@ -1238,9 +1245,12 @@ items from that list. A project that has had no session answers a `GET` with no 
 
 **A `PUT` carries the whole list**, in the order the person sees it. An item the list already
 holds carries the `id` a `GET` gave it; an item with no `id` is added as the person's and may
-not arrive checked. A device cannot state an author. The person's items take the text and the
-check that were sent, and one left out is removed. An item of the orchestrator's must be sent
-as it was read: a `PUT` that edits, checks, unchecks or leaves out one is refused with 403
+not arrive checked. A device cannot state an author. The person's items take the text, the
+check and the anchor that were sent, and one left out is removed. An item sent without the
+`anchor` key keeps the anchor it holds, so a client that does not show anchors removes none,
+and `"anchor": null` removes it; an anchor that is not one of the three shapes, or holds more
+than 2000 bytes, is refused with 400. An item of the orchestrator's must be sent as it was
+read: a `PUT` that edits, checks, unchecks, anchors or leaves out one is refused with 403
 (`reason: orchestrator-item`), names the item, and changes nothing. A list holds at most 100
 items of at most 500 characters each.
 
@@ -1259,7 +1269,9 @@ stream sends `changed` with kind `agenda` when any list was saved, for a device 
 live session to follow.
 
 **`kyo agenda`** is the orchestrator's side. With no action it prints the items with their
-ids. `add --text "..."` adds one at the end, or at `--to POSITION`; `edit <id> --text "..."`
+ids, and an anchored item with what it is anchored to at the end of its line, as
+`(anchored to record KYO-12.c3)`, `(anchored to a reply in session 1a2b3c4d: "<words>")` or
+`(anchored to docs/guide/README.md lines 4-9 (code))`; `--json` gives each item's `anchor`. `add --text "..."` adds one at the end, or at `--to POSITION`; `edit <id> --text "..."`
 rewords one, and `--text-file FILE` (`-` for stdin) carries words a shell would alter; `check`, `uncheck` and `remove` take one or more ids; `move <id> --to POSITION`
 reorders, with positions counted from 1 at the top. It may change any item, including the
 person's. The session is the one named by `$CLAUDE_CODE_SESSION_ID`, or `--session <id>`
@@ -1281,8 +1293,9 @@ can fail its own command over the list.
 
 - The prompt hook, `kyo check-build --hook`, prints the unchecked items into the session's
   context at the session's first prompt and afterwards only when the unchecked items differ
-  from what the session was last shown, and nothing when there are none or when they are
-  the same as before (KYO-875):
+  from what the session was last shown, an anchor placed or removed included, and nothing
+  when there are none or when they are the same as before (KYO-875). An anchored item's line
+  ends with what it is anchored to, as `kyo agenda` prints it:
 
   ```
   session list, unchecked (`kyo agenda`):
@@ -1309,8 +1322,9 @@ can fail its own command over the list.
   session, has reported, is not closed and has not been accepted.
 
 - A session's first brief, `kyo brief --session-start`, prints what the project's previous
-  session left unchecked. The person's items are added to the new session's list, and the
-  orchestrator's are only shown. The previous list is then marked, so this is printed once:
+  session left unchecked. The person's items are added to the new session's list with their
+  anchors, which still name the session they were made in, and the orchestrator's are only
+  shown. The previous list is then marked, so this is printed once:
 
   ```
   the previous session (108d6543) left 2 unchecked on its list:

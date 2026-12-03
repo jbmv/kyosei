@@ -5,12 +5,31 @@
 // The list is kept by `kyo serve`. The person and the orchestrator both write it, and the
 // server refuses a device's change to an item of the orchestrator's, so nothing here offers
 // one: an orchestrator's item is drawn with its state and takes no press.
+//
+// KYO-996: an item of the person's may be anchored to one place to go back to, in the shape
+// the composer gives the anchor of an unsent prompt's paragraph, so that the page draws and
+// opens it as it does that one.
+
+import type { FilePlace, RecordPlace } from "./marks";
+
+/**
+ * A range of a prompt (`key` `t:<uuid>`) or a reply (`r:<message id>`) of a session, counted
+ * in code points, as the composer anchors a paragraph to it. `words` is what its chip shows.
+ */
+export interface ChatAnchor {
+  kind: "anchor"; key: string; session: string; start: number; end: number; words: string; exact?: boolean;
+}
+
+/** The place an item is anchored to. */
+export type ItemAnchor = ChatAnchor | RecordPlace | FilePlace;
 
 export interface AgendaItem {
   id: string;
   text: string;
   author: "person" | "orchestrator";
   checked: boolean;
+  /** KYO-996: the place the item is anchored to; absent or null when it is anchored to none. */
+  anchor?: ItemAnchor | null;
 }
 
 /** What the app says of the followed session's list. */
@@ -27,13 +46,19 @@ export type Change =
   | { kind: "add"; text: string }
   | { kind: "edit"; id: string; text: string }
   | { kind: "check"; id: string; checked: boolean }
-  | { kind: "remove"; id: string };
+  | { kind: "remove"; id: string }
+  /** KYO-996: anchors the item to a place, or with null takes its anchor away. */
+  | { kind: "anchor"; id: string; anchor: ItemAnchor | null };
 
-/** An item as a save sends it: the server reads `id`, `text` and `checked` and nothing else. */
+/**
+ * An item as a save sends it: the server reads `id`, `text`, `checked` and `anchor` and nothing
+ * else. An item sent without `anchor` keeps the anchor the server holds; null removes it.
+ */
 export interface SentItem {
   id?: string;
   text: string;
   checked?: boolean;
+  anchor?: ItemAnchor | null;
 }
 
 export interface Row {
@@ -44,6 +69,8 @@ export interface Row {
   mine: boolean;
   /** Whose it is, as the bubble says it. */
   whose: string;
+  /** The place it is anchored to, which its row shows and opens (KYO-996); null for none. */
+  anchor: ItemAnchor | null;
 }
 
 export interface AgendaView {
@@ -86,6 +113,7 @@ export function agendaView(frame: AgendaFrame | null, showCompleted = false): Ag
     mine: item.author === "person",
     // The label matches the list's summary, "N of Claude's" (KYO-925, 2026-11-13).
     whose: item.author === "person" ? "you" : "Claude",
+    anchor: item.anchor ?? null,
   });
   const completed = frame.items.filter((item) => item.checked).length;
   // Within a group the list's own order holds: the unchecked items, then, when they are
@@ -148,7 +176,10 @@ export function itemText(typed: string): string | null {
  * of an item of the orchestrator's.
  */
 export function listAfter(items: AgendaItem[], change: Change): SentItem[] | null {
-  const sent: SentItem[] = items.map((item) => ({ id: item.id, text: item.text, checked: item.checked }));
+  // An item's anchor is sent as it was read, so an edit or a check keeps it (KYO-996).
+  const sent: SentItem[] = items.map((item) => ({
+    id: item.id, text: item.text, checked: item.checked, ...(item.anchor ? { anchor: item.anchor } : {}),
+  }));
   if (change.kind === "add") {
     const text = itemText(change.text);
     return text === null ? null : [...sent, { text }];
@@ -156,6 +187,11 @@ export function listAfter(items: AgendaItem[], change: Change): SentItem[] | nul
   const index = items.findIndex((item) => item.id === change.id);
   if (index < 0 || items[index].author !== "person") return null;
   if (change.kind === "remove") return sent.filter((_, at) => at !== index);
+  if (change.kind === "anchor") {
+    if (JSON.stringify(items[index].anchor ?? null) === JSON.stringify(change.anchor)) return null;
+    sent[index].anchor = change.anchor;
+    return sent;
+  }
   if (change.kind === "check") {
     if (items[index].checked === change.checked) return null;
     sent[index].checked = change.checked;
@@ -185,4 +221,37 @@ export function refusalText(refusal: Refusal): string {
   }
   if (refusal.status === 0) return "The server was not reached, so the list was not saved.";
   return refusal.error ?? `The list was not saved (HTTP ${refusal.status}).`;
+}
+
+/**
+ * The anchor an item takes for a place the chat, the History reader, a record or the Files
+ * view offers (KYO-996): the place's own fields. A file's lines as the view showed them, which
+ * a sent prompt keeps to say later whether the file still holds them (KYO-977), are left out,
+ * since an item is followed and never sent.
+ */
+export function itemAnchor(place: ItemAnchor): ItemAnchor {
+  if (place.kind === "anchor") {
+    const { kind, key, session, start, end, words, exact } = place;
+    return { kind, key, session, start, end, words, ...(exact === undefined ? {} : { exact }) };
+  }
+  if (place.kind === "record") return { kind: "record", id: place.id, words: place.words };
+  const { root, path, session, lines, chars, words } = place;
+  return {
+    kind: "path", root, path, lines, words,
+    ...(chars ? { chars } : {}), ...(session ? { session } : {}),
+  };
+}
+
+/** The person's unchecked items in the list's order: those a place can be anchored to from a menu. */
+export function anchorableItems(frame: AgendaFrame | null): AgendaItem[] {
+  if (frame?.state !== "shown") return [];
+  return frame.items.filter((item) => item.author === "person" && !item.checked);
+}
+
+/** What an anchor's chip says: its words, or what it names where it has none. */
+export function anchorWords(anchor: ItemAnchor): string {
+  if (anchor.words.trim()) return anchor.words;
+  if (anchor.kind === "record") return anchor.id;
+  if (anchor.kind === "path") return `${anchor.path}:${anchor.lines[0]}`;
+  return anchor.key.startsWith("r:") ? "a reply" : "a prompt";
 }
