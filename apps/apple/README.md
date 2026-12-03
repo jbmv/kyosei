@@ -643,7 +643,10 @@ button that opens the terminal, where it is answered. Claude Code writes the cal
 transcript only when it resolves, so while the question is open the page draws it from the
 `pending_tool_calls` of the session's stream, which `kyo serve` fills from the session's
 `PreToolUse` hook (KYO-940). The transcript's record of the call has the same id and is drawn
-in the same card, which then says whether the question was answered. The answer is a turn of
+in the same card, which then says whether the question was answered. Until the screen is
+read as showing the question, the card alone makes the line under the composer say that the
+session waits for an answer, and the line follows the screen again once the call is answered or
+withdrawn (KYO-1013). The answer is a turn of
 the person's: an option picked from the question is drawn as a chip with a tick under the
 question's words, and text typed in place of an option is marked `typed`, so that neither
 reads as a prompt the person wrote.
