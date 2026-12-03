@@ -23,6 +23,18 @@ session every :data:`HELD_POLL_SECONDS`, and ends when nothing that can be deliv
 nothing reads a pane while nothing is held. One look costs what a sampler's tick does for the
 pane: the pane lookup and one ``capture-pane``.
 
+TWO LOOKS, AND WHEN ONE IS ENOUGH (KYO-1000). A message goes on the second of two idle looks
+a poll apart, so that it is not typed into a screen that only looked idle between two states.
+A session's earlier looks count towards that rule when they were made before the message was
+held: each look at a session's screen, by its sampler or by this watcher, is recorded in
+memory, and a run of idle looks begins at the first idle one and ends at any look that is not
+idle. When that run began at least one poll before the hold, and its last look is recent, the
+screen has already been seen idle for a poll, and the watcher's first look, if it is idle too,
+types the message. A run that began at or after the hold does not count, so a message held
+during a turn, or for a screen nothing had looked at, still waits for a second look. Looks
+more than two polls apart do not make one run, so a sampler that stopped and started again
+does not join two runs across the time nothing was looking.
+
 A SET OF NOTES (KYO-706) is held like any other message, with the ids of its notes in ``notes``,
 and A PROMPT WITH MARKS (KYO-709) with its own segments, its marks and what each marked line
 files in ``prompt``. What either files -- the notes' sent state, the prompt's notes -- is
@@ -75,6 +87,11 @@ from .serve_sessions import ProjectSessions
 
 #: How often a held message's screen is looked at. Delivery waits two looks once the turn ends.
 HELD_POLL_SECONDS = 1.0
+
+#: Two looks further apart than this many polls do not make one run of idle looks (KYO-1000).
+#: The watcher's own two looks are a poll and the time of a look apart, and a sampler's are
+#: closer, so two polls admits both and refuses a run joined across a time nothing looked.
+_RUN_GAP_POLLS = 2.0
 
 _WATCH_THREAD = "kyo-serve-held-watcher"
 
@@ -152,8 +169,53 @@ class HeldMessages:
         self._idle_once: set[str] = set()
         #: Each session's last accepted prompt: its fingerprint and when it was taken.
         self._last_taken: dict[str, tuple[str, float]] = {}
-        #: The clock the window is measured on; a test replaces it.
+        #: The clock the window and the runs of idle looks are measured on; a test replaces it.
         self._now: Callable[[], float] = time.monotonic
+        #: KYO-1000: each session's latest look, by its sampler or this watcher, and the start
+        #: of its current run of idle looks, absent when the latest look was not idle.
+        self._looks_lock = threading.Lock()
+        self._last_look: dict[str, float] = {}
+        self._idle_since: dict[str, float] = {}
+        #: KYO-1000: when the message held now for each session was held; memory only, so a
+        #: message found at start waits for two looks.
+        self._held_at: dict[str, float] = {}
+
+    # --------------------------------------------------------------- the looks (KYO-1000)
+
+    def saw(self, session_id: str, screen: Any) -> None:
+        """Record a look at ``session_id``'s screen by its sampler; ``screen`` None is no pane.
+
+        Idle is what a delivery accepts: the idle state with an empty input box.
+        """
+        idle = (
+            screen is not None
+            and screen.state == serve_send.IDLE_SCREEN
+            and not screen.input_text
+        )
+        self._note_look(session_id, idle)
+
+    def _note_look(self, session_id: str, idle: bool) -> None:
+        at = self._now()
+        gap = _RUN_GAP_POLLS * self.server.held_poll_seconds
+        with self._looks_lock:
+            last = self._last_look.get(session_id)
+            self._last_look[session_id] = at
+            if not idle:
+                self._idle_since.pop(session_id, None)
+            elif session_id not in self._idle_since or last is None or at - last > gap:
+                self._idle_since[session_id] = at
+
+    def _seen_idle_before_hold(self, session_id: str) -> bool:
+        """Whether the current run of idle looks began a poll or more before the message was
+        held, and its last look is recent enough that nothing could have passed unseen."""
+        poll = self.server.held_poll_seconds
+        with self._looks_lock:
+            held_at = self._held_at.get(session_id)
+            since = self._idle_since.get(session_id)
+            last = self._last_look.get(session_id)
+        if held_at is None or since is None or last is None:
+            return False
+        return held_at - since >= poll and self._now() - last <= _RUN_GAP_POLLS * poll
 
     # ------------------------------------------------------------------------ the files
 
@@ -265,7 +327,10 @@ class HeldMessages:
                     "prompt": prompt,
                 }
                 self._save(path, message)
-                self._last_taken[session_id] = (fingerprint, self._now())
+                taken_at = self._now()
+                self._last_taken[session_id] = (fingerprint, taken_at)
+                with self._looks_lock:
+                    self._held_at[session_id] = taken_at
             self._announce(session_id, "held", message)
             self._ensure_watching()
             return _public(message, text=False)
@@ -329,6 +394,8 @@ class HeldMessages:
                 )
             serve_files.remove_private(path)
             self._idle_once.discard(session_id)
+            with self._looks_lock:
+                self._held_at.pop(session_id, None)
             # A prompt taken back is the person's to send again, edited or not.
             self._last_taken.pop(session_id, None)
         serve_send.log_held(
@@ -589,7 +656,9 @@ class HeldMessages:
                 message["delivering"] = True
                 self._save(path, message)
 
-            settled = session_id in self._idle_once
+            # The first of the two looks is this watcher's last one, or a run of idle looks
+            # that had lasted a poll when the message was held (KYO-1000).
+            settled = session_id in self._idle_once or self._seen_idle_before_hold(session_id)
             result = serve_send.deliver_held(
                 self.environ,
                 message,
@@ -600,10 +669,14 @@ class HeldMessages:
                 line_above=lambda: self._line_above(message),
             )
             changed = False
+            # A delivered message starts a turn, so this look ends any run of idle looks.
+            self._note_look(session_id, result.idle)
             if result.outcome == "delivered":
                 message["delivered_at"] = clock.now()
                 serve_files.remove_private(path)
                 self._idle_once.discard(session_id)
+                with self._looks_lock:
+                    self._held_at.pop(session_id, None)
                 if result.log_problem:
                     self.server.log_stream.write(
                         f"kyo serve: held message delivered, not logged: {result.log_problem}\n"

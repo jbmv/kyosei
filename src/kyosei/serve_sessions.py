@@ -1345,6 +1345,8 @@ class _Sampler:
                 update.reply_in_progress,
                 update.followed_clear,
             )
+            # KYO-1000: a look a prompt held for this session can count as its first.
+            self.hub.saw(live.session_id, screen)
         else:
             lists, screen, words, reply, followed = (
                 _lists(live.transcript.read()),
@@ -1561,6 +1563,10 @@ class SessionHub:
     def held(self, session_id: str) -> dict | None:
         """The session's held message as a stream states it: no text (KYO-703)."""
         return self.server.held_messages.announced(session_id)
+
+    def saw(self, session_id: str, screen: Any) -> None:
+        """Tell the held messages what a sampler's look at a screen found (KYO-1000)."""
+        self.server.held_messages.saw(session_id, screen)
 
     def announce(self, session_id: str, chunk: bytes) -> None:
         """Send an event to every subscriber of ``session_id``, under any id it is known by."""
