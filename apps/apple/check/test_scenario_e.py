@@ -141,11 +141,7 @@ def test_scenario_e_chat_while_a_session_works(
             )
         except harness.CheckError:
             pass
-        for name, source in (("serve.log", server.log), ("session.jsonl", run.session_log)):
-            if source.exists():
-                (conftest.OUT / f"E-{name}").write_text(source.read_text("utf-8"), "utf-8")
-        pane = run.tmux("capture-pane", "-p", "-t", "=CHK:").stdout
-        (conftest.OUT / "E-pane-at-failure.txt").write_text(pane, encoding="utf-8")
+        _keep_logs(run, server)
         raise
     finally:
         if scenario.seconds is None:
@@ -161,9 +157,22 @@ def test_scenario_e_chat_while_a_session_works(
         f"{assertion.id}: {assertion.text} ({assertion.detail})"
         for assertion in scenario.failed() + question.failed()
     ]
+    if failed:
+        # A failed assertion keeps what an exception keeps: without the server's log and the
+        # session's, a failed check shows only what the page said at the read (KYO-1011).
+        _keep_logs(run, server)
     assert not failed, "\n".join(failed)
     assert harness.calls_reaching_another_socket(run.tmux_log, run.tmux_socket) == []
     assert harness.leftover_check_builds() == []
+
+
+def _keep_logs(run: harness.Run, server: harness.Server) -> None:
+    """Copy the test server's log, the scripted session's log and its pane to the results."""
+    for name, source in (("serve.log", server.log), ("session.jsonl", run.session_log)):
+        if source.exists():
+            (conftest.OUT / f"E-{name}").write_text(source.read_text("utf-8"), "utf-8")
+    pane = run.tmux("capture-pane", "-p", "-t", "=CHK:").stdout
+    (conftest.OUT / "E-pane-at-failure.txt").write_text(pane, encoding="utf-8")
 
 
 def _start(
