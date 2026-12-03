@@ -79,7 +79,7 @@ app-check: $(STAMP)
 	sh apps/apple/package.sh check || exit $$?; \
 	step "swift test"; \
 	(cd apps/apple && swift test --scratch-path .build/check -Xswiftc -DKYOSEI_CHECK \
-		--filter 'CheckChannelTests|CheckBuildTests') || exit $$?; \
+		--filter 'CheckChannelTests|CheckBuildTests|SidePanelReadTests') || exit $$?; \
 	KYOSEI_CHECK_OUT="$$out" KYOSEI_CHECK_FRONT_LOG="$$front" \
 		$(BIN)/python -m pytest apps/apple/check -p no:cacheprovider; s=$$?; \
 	kill $$watcher 2>/dev/null; wait $$watcher 2>/dev/null; \
