@@ -437,6 +437,16 @@ body.sorting-scratch, body.sorting-scratch * { cursor: grabbing !important; user
 /* The add field takes the row's width, so what is typed is not cut off short of the edge. */
 #agenda-add { box-sizing: border-box; width: calc(100% - 21px); margin-left: 21px; }
 #agenda-add::placeholder { color: var(--muted); }
+/* KYO-996: an item's anchor, after its words, and the button that anchors the person's item,
+   shown with the remove button. It stands before whose the item is, so the names line up. */
+.agenda-anchor { flex: 0 1 auto; min-width: 0; max-width: 45%; padding: 0 2px 0 7px; font-size: 12px; }
+.agenda-anchor .mark-anchor { max-width: 100%; font-size: 12px; }
+.agenda-anchor .mark-remove { visibility: hidden; }
+.agenda-anchor:hover .mark-remove, .agenda-anchor .mark-remove:focus-visible { visibility: visible; }
+.agenda-anchor-add { flex: none; display: inline-flex; width: 16px; padding: 0; border: 0; background: none; color: var(--muted); visibility: hidden; cursor: pointer; }
+.agenda-anchor-add .icon { width: 13px; height: 13px; }
+.agenda-item:hover .agenda-anchor-add, .agenda-anchor-add:focus-visible { visibility: visible; }
+.agenda-anchor-add:hover { color: var(--text); }
 
 #held { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; padding: 9px 12px; border-radius: 10px; background: var(--line); font-size: 13.5px; }
 #held[hidden] { display: none; }

@@ -40,8 +40,8 @@ import {
 } from "./drafts";
 import { SendGate } from "./sending";
 import {
-  type AgendaFrame, type AgendaItem, type Change, type Refusal, type Row, agendaPeek, agendaView, listAfter,
-  refusalText,
+  type AgendaFrame, type AgendaItem, type Change, type ItemAnchor, type Refusal, type Row, agendaPeek, agendaView,
+  anchorWords, anchorableItems, itemAnchor, listAfter, refusalText,
 } from "./agenda";
 import { moveLines, sectionEnd } from "./outline";
 import { redo as redoStep, redoDepth, undo as undoStep, undoDepth } from "@codemirror/commands";
@@ -3062,7 +3062,7 @@ function showMark(editor: EditorView, id: number): void {
     addTag(field.value);
   });
   // KYO-823: the reverse of a right-click, a place in the chat chosen for this paragraph.
-  const anchorButton = boxButton("mark-anchor-mode", "Anchor", () => startAnchorMode(editor, id));
+  const anchorButton = boxButton("mark-anchor-mode", "Anchor", () => startAnchorMode({ editor, id }));
   anchorButton.prepend(icon("anchor"));
   const divider = document.createElement("div");
   divider.className = "mark-divider";
@@ -3291,6 +3291,7 @@ function showAnchorMenu(x: number, y: number, item: AnchorItem | Place, copy?: s
     })] : []),
     ...(lines.length ? [heading] : []),
     ...lines.map(({ text, line }) => entry(firstWords(text, 3), line)),
+    ...agendaAnchorEntries(item),
   );
   document.body.append(anchorMenu);
   anchorMenu.style.left = `${Math.min(x, window.innerWidth - anchorMenu.offsetWidth - 8)}px`;
@@ -3369,7 +3370,9 @@ document.addEventListener("keydown", (event) => {
 // ---- anchor mode (KYO-823): from a paragraph's + panel, the next press on a place in the
 // chat, an open record or an open file anchors it to that paragraph, as a right-click would.
 
-let anchorMode: { editor: EditorView; id: number } | null = null;
+/** What the mode anchors to: a paragraph of a box, or an item of the session's list (KYO-996). */
+type AnchorTarget = { editor: EditorView; id: number } | { agendaItem: string };
+let anchorMode: AnchorTarget | null = null;
 let anchorLit: Element[] = [];
 /** Set by a press made in the mode, whose click must not also act on what it fell on. */
 let anchorSwallow = false;
@@ -3389,9 +3392,9 @@ function anchorCursor(colour: string): string {
   return `url("data:image/svg+xml;utf8,${encodeURIComponent(svg)}") 13 13, crosshair`;
 }
 
-function startAnchorMode(editor: EditorView, id: number): void {
+function startAnchorMode(target: AnchorTarget): void {
   hideMark();
-  anchorMode = { editor, id };
+  anchorMode = target;
   document.body.style.setProperty("--anchor-cursor", anchorCursor("#1d1d1f"));
   document.body.style.setProperty("--anchor-cursor-off", anchorCursor("#a3a3a3"));
   document.body.classList.add("anchor-mode");
@@ -3503,8 +3506,9 @@ document.addEventListener("mousedown", (event) => {
 
 document.addEventListener("mouseup", (event) => {
   if (!anchorMode || event.button !== 0 || !(event.target instanceof Element)) return;
-  // A press on a paragraph's + ends the mode, and opens that panel as a press would.
-  if (event.target.closest(".mark")) {
+  // A press on a paragraph's + ends the mode, and opens that panel as a press would; so does a
+  // press on a reminder's anchor button, which started it.
+  if (event.target.closest(".mark, .agenda-anchor-add")) {
     anchorSwallow = false;
     endAnchorMode();
     return;
@@ -3517,6 +3521,13 @@ document.addEventListener("mouseup", (event) => {
     : event.target;
   const found = anchorPlaceAt(from, { x: event.clientX, y: event.clientY }, own);
   if (!found) return;
+  if ("agendaItem" in anchorMode) {
+    const item = anchorMode.agendaItem;
+    endAnchorMode();
+    window.getSelection()?.removeAllRanges();
+    anchorAgendaItem(item, found.item);
+    return;
+  }
   const { editor, id } = anchorMode;
   endAnchorMode();
   const line = lineOfId(editor.state, id);
@@ -5469,6 +5480,8 @@ function agendaRow(row: Row): HTMLElement {
     }
     item.append(text);
   }
+  if (row.anchor) item.append(agendaAnchorChip(row));
+  if (row.mine) item.append(agendaAnchorButton(row));
   const whose = document.createElement("span");
   whose.className = "agenda-whose";
   whose.textContent = row.whose;
@@ -5483,6 +5496,91 @@ function agendaRow(row: Row): HTMLElement {
     item.append(remove);
   }
   return item;
+}
+
+/**
+ * KYO-996: an item's anchor, after its words: a press opens the place, as an unsent prompt's
+ * anchor chip opens it. A place in the chat of the session followed is shown there; one in
+ * another session, the one the item was made in when it has been carried into a later list
+ * included, opens in the History reader; a record or a file opens in its view. The person's
+ * own item has a × that takes the anchor away.
+ */
+function agendaAnchorChip(row: Row): HTMLElement {
+  const anchor = row.anchor!;
+  const chip = document.createElement("span");
+  chip.className = "mark-item agenda-anchor";
+  const gone = anchor.kind === "anchor" && !anchorOpens(anchor.session, menu?.current);
+  const place = document.createElement("button");
+  place.type = "button";
+  place.className = "mark-anchor";
+  place.append(icon(itemIcon(anchor)), anchorWords(anchor));
+  place.addEventListener("mousedown", (event) => event.preventDefault());
+  place.addEventListener("click", () => openItemAnchor(anchor));
+  place.title = gone ? anchorGoneNote(sessionRuns((anchor as { session: string }).session)) : "Open what this is anchored to";
+  if (gone) chip.classList.add("gone");
+  chip.append(place);
+  if (row.mine) {
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "mark-remove";
+    remove.textContent = "×";
+    remove.title = "Remove the anchor";
+    remove.setAttribute("aria-label", `Remove the anchor of: ${row.text}`);
+    remove.addEventListener("click", () => saveAgenda({ kind: "anchor", id: row.id, anchor: null }));
+    chip.append(remove);
+  }
+  return chip;
+}
+
+/** Opens the place an item is anchored to (KYO-996). */
+function openItemAnchor(anchor: ItemAnchor): void {
+  if (anchor.kind !== "anchor") {
+    revealPlace(anchor);
+    return;
+  }
+  if (anchorOpens(anchor.session, menu?.current)) reveal(anchor);
+  else revealInHistory(anchor);
+}
+
+/**
+ * KYO-996: the button on the person's item that anchors it, as a paragraph's Anchor does: the
+ * next press on a place in the chat, the History reader, an open record or an open file
+ * anchors the item to it, and Escape gives the mode up.
+ */
+function agendaAnchorButton(row: Row): HTMLElement {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "agenda-anchor-add";
+  button.append(icon("anchor"));
+  button.title = row.anchor ? "Anchor to another place" : "Anchor to a place in the chat, a record or a file";
+  button.setAttribute("aria-label", `Anchor: ${row.text}`);
+  button.addEventListener("mousedown", (event) => event.preventDefault());
+  button.addEventListener("click", () => {
+    if (anchorMode && "agendaItem" in anchorMode && anchorMode.agendaItem === row.id) endAnchorMode();
+    else startAnchorMode({ agendaItem: row.id });
+  });
+  return button;
+}
+
+/** Anchors the person's item `id` to a place (KYO-996). */
+function anchorAgendaItem(id: string, place: AnchorItem | Place): void {
+  saveAgenda({ kind: "anchor", id, anchor: itemAnchor(place) });
+}
+
+/**
+ * KYO-996: the right-click menu's entries for the person's unchecked reminders, after the
+ * paragraphs: each anchors that reminder to the place the menu was opened on.
+ */
+function agendaAnchorEntries(place: AnchorItem | Place): HTMLElement[] {
+  const items = anchorableItems(agendaFrame);
+  if (!items.length) return [];
+  const heading = document.createElement("div");
+  heading.className = "anchor-heading";
+  heading.textContent = "Anchor a reminder";
+  return [heading, ...items.map((item) => boxButton("anchor-reminder", firstWords(item.text, 3), () => {
+    anchorMenu.remove();
+    anchorAgendaItem(item.id, place);
+  }))];
 }
 
 /**

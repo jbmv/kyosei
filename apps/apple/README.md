@@ -479,6 +479,10 @@ chevron and a line's first character stand at least four pixels apart, and the t
 - apps/apple/web/src/chat.ts#saveAgenda
 - apps/apple/web/src/chat.ts#agendaRow
 - apps/apple/web/src/chat.ts#drawAgenda
+- apps/apple/web/src/chat.ts#agendaAnchorChip
+- apps/apple/web/src/chat.ts#agendaAnchorButton
+- apps/apple/web/src/chat.ts#agendaAnchorEntries
+- apps/apple/web/src/chat.ts#openItemAnchor
 -->
 
 A live session's task list (KYO-770, KYO-771) is drawn above the composer's prompts, in a
@@ -497,6 +501,21 @@ there on any device, and the next session's first brief carries what is unchecke
 own list. The project's event stream says when a list was saved, and the app then reads the
 project's list again, so an item added on one device appears on the other. A project that has
 had no session has no bubble.
+
+An item of the person's can be anchored to one place to return to (KYO-996): words of a prompt
+or reply in the chat or in the History reader, a record or a part of one, or lines of a file
+in the Files view. The right-click menu that anchors a prompt's paragraph lists the person's
+unchecked items under "Anchor a reminder", and the anchor button beside an item starts anchor
+mode for that item, in which the next press on such a place anchors it; anchoring an item again
+replaces its anchor. The anchor is drawn after the item's words as a chip, which opens the place
+as a prompt's anchor chip does: in the chat when the place is in the session followed, and
+otherwise in the History reader. An item carried into a later session's list keeps its anchor,
+which then opens in the reader. The chip's × removes the anchor. The server keeps an item's
+anchor through an edit, a check, and a save from a device that sends the item without one, and
+`kyo agenda` and the prompt hook print what an item is anchored to at the end of its line. The
+anchor is stored in the shape the draft gives a paragraph's anchor, less the file lines a sent
+anchor carries, as `src/kyosei/cmd_agenda.py` states.
+
 The app's part is `showAgenda` and `saveAgenda` in `SessionFeed.swift`; the page's is
 `web/src/agenda.ts` and the section of `web/src/chat.ts` that draws it.
 
