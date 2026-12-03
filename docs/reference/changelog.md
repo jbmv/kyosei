@@ -682,6 +682,10 @@ Dates are UTC, so a record completed in the evening west of Greenwich can carry 
 
 ## (no scope declared)
 
+- **2026-12-03** — `KYO-995` (task) — The History view's blank landing page shows the project's sessions when the drawer is not docked
+- **2026-12-03** — `KYO-994` (bug) — The idle timer warms a session's cache only once while subagents run, so a subagent that outlasts the next expiry returns to a cold cache
+- **2026-12-03** — `KYO-993` (bug) — Files an agent sends with SendUserFile are not drawn in the chat, and cannot be opened from another machine
+- **2026-12-03** — `KYO-992` (investigation) — Over a session of five hours or more the Mac app grows sluggish and links and images arrive in the chat one to three seconds after the text
 - **2026-11-20** — `KYO-712` (task) — Mac app: show an anchor the store reports as stale, at least as a warning
 - **2026-11-19** — `KYO-810` (bug) — A prompt sent from the laptop was typed into the session's pane but not submitted
 - **2026-11-16** — `KYO-951` (plan) — Config view in the Mac app (proposal KYO-950)
