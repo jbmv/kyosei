@@ -450,7 +450,7 @@ def test_a_pane_is_read_no_more_than_the_poll_allows(bed: Bed, on: str) -> None:
     assert 1 <= bed.pane_reads() <= 7
 
 
-# ------------------------------------------- KYO-1000: looks made before the hold count as the first
+# --------------------------------------- KYO-1000: looks made before the hold count as the first
 
 
 POLL = 60.0  # long enough that the watcher's second look never comes within a test
