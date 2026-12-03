@@ -684,6 +684,7 @@ Dates are UTC, so a record completed in the evening west of Greenwich can carry 
 ## (no scope declared)
 
 - **2026-12-03** — `KYO-1010` (task) — kyo statusline records the names of rate-limit keys it does not recognise
+- **2026-12-03** — `KYO-1008` (bug) — Check scenario C's fast quit fails in two of three runs inside the guest
 - **2026-12-03** — `KYO-1007` (task) — A check scenario cuts the connection between the app and kyo serve while the followed session ends and another starts
 - **2026-12-03** — `KYO-1006` (bug) — kyo serve answers 502 when tmux says its server exited unexpectedly
 - **2026-12-03** — `KYO-1004` (bug) — kyo serve's log is not bounded and holds one line for every polled read
