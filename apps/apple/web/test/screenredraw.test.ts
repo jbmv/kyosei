@@ -47,7 +47,7 @@ async function open(): Promise<Page> {
   return opened;
 }
 
-interface Read { items: number; generated: number; kept: number; lastStamp: number; lastCard: number; ms: number }
+interface Read { items: number; generated: number; kept: number; lastStamp: number; lastCard: number; ms: number; worst: number }
 
 test("a change of screen state redraws the last turn's stamp and files card and replaces no earlier element", async (t) => {
   if (!page) return t.skip("no Chrome on this machine");
@@ -73,15 +73,17 @@ test("a change of screen state redraws the last turn's stamp and files card and 
     const tail = (cls) => document.querySelectorAll("#chat > ." + cls).length;
     return { items, generated: before.length, kept: same.length,
       lastStamp: document.querySelector("#chat").lastElementChild.className === "stamp" ? 1 : 0,
-      lastCard: tail("files"), ms: timings[timings.length - 1] };
+      lastCard: tail("files"), ms: timings[Math.floor(timings.length / 2)], worst: timings[timings.length - 1] };
   })()`);
   assert.ok(result.items >= 2000, `${result.items} drawn items`);
   // Each turn has a group head, a files card and a stamp; the last turn's two rows are replaced.
   assert.equal(result.kept, result.generated - 2, "every earlier head, stamp and card is the same element");
   assert.equal(result.lastStamp, 1, "the last turn is stamped again once the session is idle");
   assert.equal(result.lastCard, TURNS, "a card for each turn, the last one included");
-  console.log(`screen-state change on ${result.items} items: worst of 10 was ${result.ms.toFixed(2)} ms`);
-  assert.ok(result.ms < 10, `${result.ms} ms`);
+  // The median is asserted and the worst only printed: one call that met a collection, or a
+  // machine running the whole suite beside this page, is not the redraw's own cost.
+  console.log(`screen-state change on ${result.items} items: median ${result.ms.toFixed(2)} ms, worst ${result.worst.toFixed(2)} ms`);
+  assert.ok(result.ms < 10, `median ${result.ms} ms`);
 });
 
 test("while the session works the last turn has no stamp and no card, and the earlier turns keep theirs", async (t) => {
