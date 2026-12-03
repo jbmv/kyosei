@@ -52,6 +52,10 @@ final class SessionFeed {
 
     private var client: ServeClient
     private var selected: String?
+    /// The session whose stream was last followed as live, until a person chooses a session
+    /// or another project. When that session is found ended on a later read, the session is
+    /// not one a person chose, and a live session in the project is its successor (KYO-991).
+    private var followedLive: String?
     private var current: String?
     private var task: Task<Void, Never>?
     private var menuTask: Task<Void, Never>?
@@ -315,6 +319,7 @@ final class SessionFeed {
         }
         self.project = project
         selected = session
+        followedLive = nil
         current = nil
         currentLive = false
         draftPlace = nil
@@ -524,6 +529,7 @@ final class SessionFeed {
     /// one project's session is never opened from another's.
     func select(session: String) {
         selected = session
+        followedLive = nil
         facts = nil
         state = .connecting
         retry.reset()
@@ -2131,6 +2137,13 @@ final class SessionFeed {
                 // what follows would clear the chat of the project the window turned to.
                 try Task.checkCancellation()
                 noteSessionRead(nil)
+                // KYO-991: a session that was followed live and has ended is left for one that
+                // is live now, which a session read after the streams came back may already
+                // list. A session a person chose is not left.
+                if let next = Self.successor(ofFollowed: followedLive, in: sessions) {
+                    selected = next
+                    followedLive = nil
+                }
                 guard
                     let row = sessions.first(where: { $0.session_id == selected })
                         ?? sessions.first(where: { $0.live && $0.has_pane }) ?? sessions.first
@@ -2173,6 +2186,7 @@ final class SessionFeed {
                     continue
                 }
                 // The chat is live once the stream says so, not when the turns have been read.
+                followedLive = row.session_id
                 await follow(session: row.session_id, turns: turns)
             } catch is CancellationError {
                 return
@@ -2193,6 +2207,17 @@ final class SessionFeed {
             }
             try? await Task.sleep(for: wait)
         }
+    }
+
+    /// The live session that replaces `followed`, which was followed as live, when the list
+    /// shows it ended and another live: one with a pane first. Nil when `followed` is still
+    /// live or is not listed, or when nothing else is live (KYO-991).
+    nonisolated static func successor(ofFollowed followed: String?, in sessions: [SessionRow]) -> String? {
+        guard let followed,
+            let row = sessions.first(where: { $0.session_id == followed }), !row.live
+        else { return nil }
+        let live = sessions.filter(\.live)
+        return (live.first(where: \.has_pane) ?? live.first)?.session_id
     }
 
     /// How often a project whose followed session is not live asks for its sessions again.
