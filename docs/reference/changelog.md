@@ -683,6 +683,7 @@ Dates are UTC, so a record completed in the evening west of Greenwich can carry 
 
 ## (no scope declared)
 
+- **2026-12-03** — `KYO-1007` (task) — A check scenario cuts the connection between the app and kyo serve while the followed session ends and another starts
 - **2026-12-03** — `KYO-1004` (bug) — kyo serve's log is not bounded and holds one line for every polled read
 - **2026-12-03** — `KYO-1003` (bug) — A project whose store cannot be opened closes a session request without an answer
 - **2026-12-03** — `KYO-1001` (task) — A change of screen state redraws only the chat's last turn
