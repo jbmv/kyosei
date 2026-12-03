@@ -390,9 +390,15 @@ final class SessionFeed {
         recordsTask = Task { await followProject() }
     }
 
+    /// Hands the side panel its frame every five seconds. What each round reads is
+    /// `sendMenu(.round)`'s to decide; a loop begun after a wake or on another project reads
+    /// the whole list and the changes afresh.
     private func followMenu() async {
+        menuList = nil
+        menuChanges = nil
         while !Task.isCancelled {
-            await sendMenu()
+            menuRound += 1
+            await sendMenu(.round)
             try? await Task.sleep(for: Self.menuRefresh)
         }
     }
@@ -520,13 +526,20 @@ final class SessionFeed {
     /// Reads the live sessions of every project in one request and takes them, or says why
     /// it failed. A project the server lists with no sessions has no link, and among the
     /// projects that can be opened it counts as a list that failed, as its own read did.
+    /// The window's own project's live rows go to the side panel as well (KYO-1009).
     private func readLiveSessions(served: [ProjectRow], client: ServeClient) async -> LiveRead {
-        guard liveRouteMissing != client.base else { return .routeMissing }
+        guard liveRouteMissing != client.base else {
+            menuLive = nil
+            return .routeMissing
+        }
         let projects: [LiveProject]
+        let document: Data
         do {
-            projects = try await client.liveSessions()
+            document = try await client.liveSessionsData()
+            projects = try JSONDecoder().decode(LiveDocument.self, from: document).projects
         } catch {
             guard !Task.isCancelled, client.base == self.client.base else { return .cancelled }
+            menuLive = nil
             if ServeClient.routeMissing(error) {
                 liveRouteMissing = client.base
                 log.write(
@@ -558,7 +571,13 @@ final class SessionFeed {
         liveSessions = found
         // The server answered the read, so it accepts the token the read carried.
         if client.token == self.client.token { tokenNeeded = nil }
+        await takeMenuLive(from: document)
         return .read
+    }
+
+    /// The document of `GET /v1/live-sessions`, decoded as `ServeClient.liveSessions` does.
+    private struct LiveDocument: Decodable {
+        let projects: [LiveProject]
     }
 
     /// Writes what the projects reads have to say of a failure when it differs from what they
@@ -2150,20 +2169,150 @@ final class SessionFeed {
         return String(decoding: data, as: UTF8.self)
     }
 
+    // MARK: The side panel's reads (KYO-1009)
+
+    /// What asks for the side panel's frame, which decides what is read for it.
+    enum MenuRead {
+        /// A round of the five-second refresh: the whole list is read when it is due, and the
+        /// changes once in `changesEvery` rounds.
+        case round
+        /// A read of the live sessions changed the project's live rows: they are sent, and
+        /// the whole list is read only when it no longer agrees with them.
+        case live
+        /// The session followed or listed has just changed (a session read, a session
+        /// started): the whole list and the changes are read, as every round read them before.
+        case whole
+    }
+
+    /// The changes of the followed session are read once in this many rounds of the side
+    /// panel's refresh, so at most ten seconds old, and at once when another session is
+    /// followed. They were read every round until KYO-1009, a request a window every five
+    /// seconds for a figure that moves when a file is saved or committed.
+    static let changesEvery = 2
+    /// The whole session list is read once in this many rounds while the live sessions are
+    /// unchanged, so its rows that are not live are at most thirty seconds old. It is read at
+    /// once when a session starts or ends, which is when those rows change.
+    static let listEvery = 6
+
+    /// The rounds of the side panel's refresh since the feed began.
+    private var menuRound = 0
+    /// The window's project's live rows as the latest read of `GET /v1/live-sessions` gave
+    /// them, whole, with the server and project they belong to and when they were read. Nil
+    /// when that read failed, the server has no such route, or the project was not listed.
+    private var menuLive: (scope: String, rows: [Any], at: ContinuousClock.Instant)?
+    /// The project's whole session list as last read, with the round it was read in.
+    private var menuList: (scope: String, document: Data, round: Int)?
+    /// The followed session's changes as last read, nil when that read failed.
+    private var menuChanges: (session: String, data: Data?, round: Int)?
+    /// Whether a read of the whole list is out, which sends the frame when it is answered.
+    private var menuListReading = false
+
+    private var menuScope: String { "\(client.base.absoluteString) \(project)" }
+
+    /// Takes the window's project's rows from a read of the live sessions, and hands the side
+    /// panel its frame when they differ from those it was last handed.
+    private func takeMenuLive(from document: Data) async {
+        guard menuTask != nil, !project.isEmpty else { return }
+        let projects =
+            (try? JSONSerialization.jsonObject(with: document) as? [String: Any])?["projects"]
+            as? [[String: Any]]
+        let rows = projects?.first(where: { $0["name"] as? String == project })?["sessions"]
+        let before = menuLive
+        guard let rows = rows as? [Any] else {
+            menuLive = nil
+            return
+        }
+        menuLive = (menuScope, rows, .now)
+        if let before, before.scope == menuScope,
+            Self.sameJSON(before.rows, rows)
+        {
+            return
+        }
+        await sendMenu(.live)
+    }
+
+    private nonisolated static func sameJSON(_ one: [Any], _ other: [Any]) -> Bool {
+        let a = try? JSONSerialization.data(withJSONObject: one, options: [.sortedKeys])
+        let b = try? JSONSerialization.data(withJSONObject: other, options: [.sortedKeys])
+        return a != nil && a == b
+    }
+
+    /// The session list the side panel is handed, made from `list`, a document of the
+    /// project's own session list, with its live rows replaced by `live`, the project's rows
+    /// of `GET /v1/live-sessions`, which that route gives exactly as the project's list does.
+    /// The list puts live rows first and the rest after them, newest first in each, and the
+    /// result keeps that order. Nil when the two disagree about which sessions are live,
+    /// which a read of the whole list settles.
+    nonisolated static func sidePanelList(live: [Any], list: Data) -> Data? {
+        guard var document = try? JSONSerialization.jsonObject(with: list) as? [String: Any],
+            let rows = document["sessions"] as? [[String: Any]]
+        else { return nil }
+        let liveIDs = live.compactMap { ($0 as? [String: Any])?["session_id"] as? String }
+        let listed = rows.filter { $0["live"] as? Bool == true }.compactMap {
+            $0["session_id"] as? String
+        }
+        guard liveIDs.count == live.count, liveIDs == listed else { return nil }
+        document["sessions"] = live + rows.filter { $0["live"] as? Bool != true }
+        return try? JSONSerialization.data(withJSONObject: document)
+    }
+
+    /// The list the side panel can be handed without a request, or nil when the whole list
+    /// is to be read: none has been read for this project, it is `listEvery` rounds old, the
+    /// live rows are older than three rounds (their read has stopped answering), or the two
+    /// disagree about which sessions are live.
+    private func composedMenuList() -> Data? {
+        let scope = menuScope
+        guard let list = menuList, list.scope == scope, menuRound - list.round < Self.listEvery,
+            let live = menuLive, live.scope == scope,
+            ContinuousClock.now - live.at < Self.menuRefresh * 3
+        else { return nil }
+        return Self.sidePanelList(live: live.rows, list: list.document)
+    }
+
     /// The project's sessions and the followed session's changes, for the side panel. It is
     /// awaited by tasks the switch to another project cancels, and a task cancelled while
     /// its request was out may still be handed the answer, so it is dropped here.
-    private func sendMenu() async {
+    ///
+    /// Until KYO-1009 every round read the project's whole session list and the changes, two
+    /// requests a window every five seconds. The live rows now come from the read of every
+    /// project's live sessions the feed makes anyway, and are sent as soon as they change; the
+    /// rows that are not live come from the whole list, read when a session starts or ends
+    /// and otherwise once in `listEvery` rounds. A server without that route, or a read of it
+    /// that fails, has the whole list read every round, as before.
+    private func sendMenu(_ reason: MenuRead = .whole) async {
         let project = project
         let client = client
-        guard let sessions = try? await client.sessionsData(project: project),
-            !Task.isCancelled
-        else { return }
+        let scope = menuScope
+        var sessions = reason == .whole ? nil : composedMenuList()
+        if sessions == nil {
+            // A read of the whole list that is out sends the frame with what it brings.
+            if reason == .live, menuListReading { return }
+            menuListReading = true
+            let read = try? await client.sessionsData(project: project)
+            menuListReading = false
+            guard let read, !Task.isCancelled, scope == menuScope else { return }
+            menuList = (scope, read, menuRound)
+            sessions = read
+        }
         var changes: Data?
         if let current {
-            changes = try? await client.changes(project: project, session: current)
-            guard !Task.isCancelled else { return }
+            let last = menuChanges?.session == current ? menuChanges : nil
+            let due =
+                switch reason {
+                case .whole: true
+                case .round: last.map { menuRound - $0.round >= Self.changesEvery } ?? true
+                case .live: last == nil
+                }
+            if due {
+                let read = try? await client.changes(project: project, session: current)
+                guard !Task.isCancelled, scope == menuScope else { return }
+                menuChanges = (current, read, menuRound)
+                changes = read
+            } else {
+                changes = last?.data
+            }
         }
+        guard let sessions, project == self.project else { return }
         takeRemote(from: changes)
         // The list is how the app learns that the followed session has ended (KYO-717), and
         // so when its unsent boxes become the project's (KYO-763).
