@@ -1352,3 +1352,45 @@ guest's network interface taken down, and again with the tunnel's process killed
 showed "Not live since" and its connection log recorded the unsatisfied path and the failed
 reads, and once the interface was up and the tunnel answered again it returned to live within
 11 seconds. The tunnel did not outlast the interface's cut and was started again.
+
+**Scenario M: the connection cut** (`check/test_scenario_m.py`, KYO-1007). This scenario needs
+the guest and is run from the Mac with its own command; `run` and `make app-check` skip it.
+
+```
+scripts/app-check-in-vm.sh cut-connection   # build HEAD's check build in the guest, run M here
+```
+
+The check build runs in the guest and its test server on the Mac, as in the trial above: the
+harness's server (`kyo serve --port 0` over a temporary store, with a tmux server on a socket in
+the run's directory) is offered in the guest at `127.0.0.1:47380` by `ssh -R`, with a key made
+for the run, added to the guest's `authorized_keys` and removed when the scenario ends. The
+scenario drives the app through a relay of its channel: each request is a file in the shared
+folder, which a process in the guest (`python apps/apple/check/harness.py guest-app <folder>`)
+passes to the app's channel, writing the answer beside it. The command needs this checkout's
+virtual environment (`make venv`), since the Mac's side runs from it; it sends the commit to the
+guest as `run` does, builds the check build there (`build.txt`), and writes the scenario's
+`result.json` and review sheet under `check/` in the run's folder. `APP_CHECK_VM_PATCH` names a
+patch that is applied to the guest's checkout before the build and never committed, such as
+one that reverts a fix; the next run's checkout undoes it.
+
+The app follows a live session; a prompt sent from it is held for that session and appears in
+the chat. The connection is then cut, by taking the guest's network interface down or by
+killing the tunnel, and once the app's connection log records the loss of the session's stream,
+the session ends and another is started in the same project through the Start route. The
+connection is restored, and the chat must show a live session that does not hold the first
+session's prompt within 60 seconds, and a prompt sent from it must be held for the second
+session. Each cut is made twice. In the first case the app was started on the project and took
+its live session without being given one. In the second the session the app follows ended
+while it was connected and it followed the one started next (KYO-966), so that the app holds
+that session as chosen, as it also does for a session started from its Start button, opened
+from History or from a link, or reached by `/clear` or `/resume`.
+
+On 2026-12-03, with KYO-991's change to `SessionFeed.swift` reverted in the guest's checkout,
+the first case passed for both cuts and the second failed for both: after the connection
+returned, the app showed the first session as ended for the 60 seconds allowed, and the prompt
+was held for it. On the commit as it stands all four passed, the chat following the second
+session between 0.6 and 4.1 seconds after the tunnel answered again; the run took 143 seconds
+from a stopped guest. The change to `run()` in KYO-991 is what makes the second case pass. A stream of the ended session
+opened again after the cut carries no `session` event, as it does in scenario L, where the
+suspended app's stream stayed open; and the first case passes without the change because an
+app that holds no chosen session takes whichever session is live when it reads the project.

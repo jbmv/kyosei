@@ -8,6 +8,10 @@
 #
 #   scripts/app-check-in-vm.sh setup     make the guest from the cached Xcode image, once
 #   scripts/app-check-in-vm.sh run       run `make app-check` on the committed tree at APP_CHECK_VM_REF
+#   scripts/app-check-in-vm.sh cut-connection
+#                                        build the check build of APP_CHECK_VM_REF in the guest and
+#                                        run scenario M on this Mac, with the app in the guest and
+#                                        its test server on this Mac (KYO-1007)
 #   scripts/app-check-in-vm.sh stop      stop the guest
 #   scripts/app-check-in-vm.sh remove    delete the guest (the cached image stays)
 #
@@ -22,8 +26,12 @@
 #   APP_CHECK_VM_KEEP_RUNNING  when set, `run` leaves the guest running for the next run
 #   APP_CHECK_VM_WAIT      seconds a command waits for the guest, or for a place among the two
 #                          guests macOS allows, before it refuses; default 0
+#   APP_CHECK_VM_PATCH     for `cut-connection`: a patch applied with `git apply` to the guest's
+#                          checkout before the build, such as one that reverts a fix; it is never
+#                          committed, and the next run's checkout undoes it
 #
-# Exit status: `run` exits with `make app-check`'s status in the guest. Otherwise 64 for a wrong
+# Exit status: `run` exits with `make app-check`'s status in the guest, and `cut-connection` with
+# the scenario's pytest status on this Mac, or the build's in the guest. Otherwise 64 for a wrong
 # argument, 69 when Tart, the image or a volume named above is missing, 70 when the guest does
 # not start or answer, and 75 when the guest is in use by another command, or two guests are
 # already running; the line before names the command or the guests.
@@ -37,6 +45,13 @@
 # host-front.json (the app in front on this Mac through the run, and its judgement) and
 # host-processes-before.txt and -after.txt (this Mac's own `kyo serve`, installed app and tmux
 # servers). What is read of this Mac is recorded only; the exit status is the harness's.
+#
+# `cut-connection` sends the commit the same way, builds the check build in the guest
+# (build.txt), and runs apps/apple/check/test_scenario_m.py with this checkout's virtual
+# environment on this Mac, which starts a test server of its own here (`kyo serve --port 0` and a
+# tmux server on a socket of the run's directory), offers it in the guest through an SSH tunnel
+# with a key made for the run and removed from the guest afterwards, and drives the check build
+# in the guest. Its results are under check/ in the run's folder, beside log.txt.
 set -eu
 
 vm="${APP_CHECK_VM:-kyosei-app-check}"
@@ -55,7 +70,8 @@ tools="uv tmux node"
 
 # Called by `run` through `tart exec`, with the copy of this script in the work folder: check out
 # the commit sent and run the harness on it.
-if [ "${1:-}" = in-guest ]; then
+if [ "${1:-}" = in-guest ] || [ "${1:-}" = in-guest-build ]; then
+    mode=$1
     name=$2
     # Run from the guest's login shell, whose profile puts Homebrew and the image's node on
     # the PATH.
@@ -77,6 +93,18 @@ if [ "${1:-}" = in-guest ]; then
     # Untracked files go; ignored ones (the virtual environment, node_modules, .build) stay.
     git clean -fdq
     echo "app-check-in-vm.sh: the guest checked out $(git rev-parse HEAD)"
+    if [ "$mode" = in-guest-build ]; then
+        # KYO-1007: the check build for a scenario run from this Mac, from the checkout with
+        # the patch applied if one was sent. The checkout of the next run undoes the patch.
+        if [ -n "${3:-}" ]; then
+            git apply "$results/$3"
+            echo "app-check-in-vm.sh: the guest applied $3 to its checkout:"
+            git diff --stat
+        fi
+        unset TMUX TMUX_PANE TMUX_TMPDIR
+        make venv && sh apps/apple/package.sh check
+        exit $?
+    fi
     status=0
     KYOSEI_CHECK_OUT="$out" make app-check || status=$?
     if [ -d "$out" ]; then
@@ -243,8 +271,8 @@ host_processes() {
 
 
 case "${1:-}" in
-setup|run|stop|remove) acquire ;;
-*) sed -n '2,37p' "$0" >&2; exit 64 ;;
+setup|run|cut-connection|stop|remove) acquire ;;
+*) sed -n '2,54p' "$0" >&2; exit 64 ;;
 esac
 
 case "$1" in
@@ -267,12 +295,22 @@ setup)
     guest /bin/zsh -lc "uv --version; tmux -V; printf 'node %s\n' \$(node --version)"
     echo "app-check-in-vm.sh: $vm is ready"
     ;;
-run)
+run|cut-connection)
+    command=$1
     began=$(date +%s)
     sha=$(git -C "$repo" rev-parse --verify "$ref^{commit}")
     short=$(git -C "$repo" rev-parse --short "$sha")
     name="$(date +%Y%m%d-%H%M%S)-$short"
+    [ "$command" = run ] || name="$name-m"
     out="$work/results/$name"
+    if [ "$command" = cut-connection ]; then
+        # The scenario's Mac side runs with this checkout's virtual environment and its tests.
+        [ -x "$repo/.venv/bin/python" ] \
+            || { echo "app-check-in-vm.sh: cut-connection needs this checkout's virtual environment; run make venv" >&2; exit 69; }
+        patch="${APP_CHECK_VM_PATCH:-}"
+        [ -z "$patch" ] || [ -f "$patch" ] \
+            || { echo "app-check-in-vm.sh: APP_CHECK_VM_PATCH names no file: $patch" >&2; exit 64; }
+    fi
     mkdir -p "$out"
     note() { echo "app-check-in-vm.sh: $*" | tee -a "$out/run.txt"; }
     note "checking $sha in $vm ($(date '+%Y-%m-%d %H:%M:%S'))"
@@ -287,13 +325,41 @@ run)
     step "the guest's start"
     start
     answered=$(date +%s)
-    step "make app-check in the guest"
     status=0
-    # shellcheck disable=SC2016
-    { guest /bin/zsh -lc '/bin/sh "$0" in-guest "$1"' "$share/app-check-in-vm.sh" "$name" 2>&1 \
-        || echo "$?" > "$out/.status"; } \
-        | tee "$out/log.txt"
-    [ ! -f "$out/.status" ] || { status=$(cat "$out/.status"); rm -f "$out/.status"; }
+    if [ "$command" = run ]; then
+        step "make app-check in the guest"
+        # shellcheck disable=SC2016
+        { guest /bin/zsh -lc '/bin/sh "$0" in-guest "$1"' "$share/app-check-in-vm.sh" "$name" 2>&1 \
+            || echo "$?" > "$out/.status"; } \
+            | tee "$out/log.txt"
+        [ ! -f "$out/.status" ] || { status=$(cat "$out/.status"); rm -f "$out/.status"; }
+    else
+        sent=""
+        if [ -n "$patch" ]; then
+            cp "$patch" "$out/applied.patch"
+            sent=applied.patch
+            note "the guest's checkout is changed by $patch (copied to applied.patch) and is not $sha"
+        fi
+        [ "$(git -C "$repo" rev-parse HEAD)" = "$sha" ] && [ -z "$(git -C "$repo" status --porcelain)" ] \
+            || note "the scenario's Mac side runs from $repo, whose tree is not $sha as committed"
+        step "the check build in the guest"
+        # shellcheck disable=SC2016
+        { guest /bin/zsh -lc '/bin/sh "$0" in-guest-build "$1" "$2"' "$share/app-check-in-vm.sh" "$name" "$sent" 2>&1 \
+            || echo "$?" > "$out/.status"; } \
+            | tee "$out/build.txt"
+        [ ! -f "$out/.status" ] || { status=$(cat "$out/.status"); rm -f "$out/.status"; }
+        if [ "$status" -eq 0 ]; then
+            step "scenario M on this Mac"
+            { (cd "$repo" && unset TMUX TMUX_PANE TMUX_TMPDIR \
+                && KYOSEI_CHECK_GUEST="$vm" KYOSEI_CHECK_GUEST_WORK="$work" KYOSEI_CHECK_OUT="$out/check" \
+                    "$repo/.venv/bin/python" -m pytest apps/apple/check/test_scenario_m.py -p no:cacheprovider 2>&1) \
+                || echo "$?" > "$out/.status"; } \
+                | tee "$out/log.txt"
+            [ ! -f "$out/.status" ] || { status=$(cat "$out/.status"); rm -f "$out/.status"; }
+        else
+            note "the check build in the guest failed; see build.txt"
+        fi
+    fi
     checked=$(date +%s)
     step "the guest's stop"
     [ -n "${APP_CHECK_VM_KEEP_RUNNING:-}" ] || stop
@@ -325,7 +391,11 @@ PY
         note "this Mac's own kyo serve, Kyosei app or tmux servers changed during the run; the run starts and stops none of them (see host-processes-*.txt)"
     fi
     note "checked $short in $vm; exit $status; $((checked - answered)) s from the guest answering to the end of the check, $(( $(date +%s) - began )) s in all"
-    note "results in $out (result.json, review.html)"
+    if [ "$command" = run ]; then
+        note "results in $out (result.json, review.html)"
+    else
+        note "results in $out/check (result.json, review.html)"
+    fi
     exit "$status"
     ;;
 stop) stop ;;

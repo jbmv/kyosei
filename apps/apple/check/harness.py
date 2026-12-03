@@ -1035,3 +1035,364 @@ def poll(what: str, done: Callable[[], Any], *, deadline: float = 10.0) -> Any:
 def each_line(path: Path) -> Iterator[str]:
     if path.exists():
         yield from path.read_text(encoding="utf-8", errors="replace").splitlines()
+
+
+# ------------------------------------------------------------------------------ the app in a guest
+#
+# KYO-1007: the check build in a macOS guest under Tart and its test server on this Mac, so that
+# the connection between them can be cut and restored as a laptop's is when it sleeps or loses
+# its network. ``scripts/app-check-in-vm.sh cut-connection`` builds the check build in the guest
+# and runs the scenarios that need this arrangement on the Mac. The Mac's side starts the test
+# server, offers it in the guest through an SSH tunnel and drives the app through a relay of its
+# channel; the guest's side (``python harness.py guest-app <folder>``) starts the app and answers
+# the relay. ``tart exec`` reaches the guest over a virtual socket and not over its network, so
+# it still answers while the guest's network is cut.
+
+#: The account of Tart's macOS images; its password is its name.
+GUEST_ACCOUNT = "admin"
+#: Where the guest sees the folder that ``scripts/app-check-in-vm.sh`` shares with it.
+GUEST_SHARE = "/Volumes/My Shared Files/work"
+#: The port in the guest at which the tunnel offers the Mac's test server. ``kyo serve`` listens
+#: on the loopback address only, so the guest cannot reach it on the Mac's own port.
+GUEST_PORT = 47380
+
+
+class Guest:
+    """A macOS guest under Tart, named as Tart lists it."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def exec(
+        self, *argv: str, timeout: float = 60.0, check: bool = False
+    ) -> subprocess.CompletedProcess[str]:
+        """Run ``argv`` in the guest's login session with ``tart exec``."""
+        done = subprocess.run(  # noqa: S603
+            ["tart", "exec", self.name, *argv],  # noqa: S607 - Tart is found on the PATH
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        if check and done.returncode != 0:
+            raise CheckError(f"in {self.name}, {argv[0]} exited {done.returncode}: {done.stderr}")
+        return done
+
+    def shell(self, command: str, *, timeout: float = 60.0) -> subprocess.CompletedProcess[str]:
+        """Run ``command`` in the guest's login shell, whose profile puts Homebrew on the PATH."""
+        return self.exec("/bin/zsh", "-lc", command, timeout=timeout)
+
+    def spawn(self, command: str, output: Path) -> subprocess.Popen[bytes]:
+        """Start ``command`` in the guest's login shell and return the ``tart exec`` process."""
+        with output.open("wb") as stream:
+            return subprocess.Popen(  # noqa: S603
+                ["tart", "exec", self.name, "/bin/zsh", "-lc", command],  # noqa: S607
+                stdin=subprocess.DEVNULL,
+                stdout=stream,
+                stderr=subprocess.STDOUT,
+            )
+
+    def ip(self) -> str:
+        done = subprocess.run(  # noqa: S603
+            ["tart", "ip", self.name],  # noqa: S607
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        return done.stdout.strip()
+
+    def interface(self) -> str:
+        """The interface of the guest's default route, read with ``route``."""
+        said = self.exec("/sbin/route", "-n", "get", "default", check=True).stdout
+        for line in said.splitlines():
+            if line.strip().startswith("interface:"):
+                return line.split(":", 1)[1].strip()
+        raise CheckError(f"the guest's default route names no interface:\n{said}")
+
+    def set_interface(self, interface: str, *, up: bool) -> str:
+        """Take the guest's ``interface`` down or bring it up, and answer its first line as
+        ``ifconfig`` prints it afterwards."""
+        self.exec(
+            "/bin/sh",
+            "-c",
+            f'echo {GUEST_ACCOUNT} | sudo -S /sbin/ifconfig "$0" {"up" if up else "down"}',
+            interface,
+            check=True,
+        )
+        return self.exec("/sbin/ifconfig", interface).stdout.split("\n", 1)[0]
+
+
+class Tunnel:
+    """The Mac's test server offered in the guest at ``127.0.0.1:GUEST_PORT``, by ``ssh -R`` from
+    this Mac.
+
+    The key is made for the run in the run's directory and is added to the guest's
+    ``authorized_keys`` with a comment naming the run; :meth:`close` removes that line and
+    answers whether none is left. The Mac's own SSH configuration, agent and known hosts are
+    not read or written.
+    """
+
+    def __init__(self, run: Run, guest: Guest, server: Server) -> None:
+        self.guest = guest
+        self.port = urllib.parse.urlsplit(server.url).port
+        self.key = run.directory / "guest-key"
+        #: The comment of the key's line in the guest, which names the run.
+        self.marker = run.directory.name
+        self.errors = run.directory / "tunnel.err"
+        self.process: subprocess.Popen[bytes] | None = None
+        subprocess.run(  # noqa: S603
+            ["/usr/bin/ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", self.marker,
+             "-f", str(self.key)],
+            check=True,
+            capture_output=True,
+        )  # fmt: skip
+        public = (self.key.parent / "guest-key.pub").read_text("utf-8").strip()
+        self.guest.exec(
+            "/bin/sh",
+            "-c",
+            'umask 077; mkdir -p "$HOME/.ssh"; printf "%s\\n" "$0" >> "$HOME/.ssh/authorized_keys"',
+            public,
+            check=True,
+        )
+
+    def start(self) -> None:
+        ip = self.guest.ip()
+        with self.errors.open("ab") as errors:
+            self.process = subprocess.Popen(  # noqa: S603
+                [
+                    "/usr/bin/ssh", "-F", "/dev/null", "-i", str(self.key),
+                    "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
+                    "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+                    "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=5",
+                    "-o", "ExitOnForwardFailure=yes",
+                    "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2",
+                    "-N", "-R", f"{GUEST_PORT}:127.0.0.1:{self.port}",
+                    f"{GUEST_ACCOUNT}@{ip}",
+                ],
+                env={
+                    k: v for k, v in _scrubbed(dict(os.environ)).items() if not k.startswith("SSH_")
+                },
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=errors,
+            )  # fmt: skip
+
+    def alive(self) -> bool:
+        return self.process is not None and self.process.poll() is None
+
+    def answers(self) -> bool:
+        """Whether a request in the guest to the tunnel's port reaches the test server."""
+        done = self.guest.exec(
+            "/usr/bin/curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "-m", "3",
+            f"http://127.0.0.1:{GUEST_PORT}/v1/projects",
+        )  # fmt: skip
+        return done.stdout.strip() not in ("", "000")
+
+    def open(self, *, deadline: float = 60.0) -> float:
+        """Start the tunnel, again each time ssh exits, until the guest reaches the server
+        through it; answer the seconds that took. A forward the guest's SSH server still holds
+        from a tunnel that was cut makes a new one exit until the server lets it go."""
+        began = time.monotonic()
+        end = began + deadline
+        while time.monotonic() < end:
+            if not self.alive():
+                self.start()
+            if self.answers():
+                return round(time.monotonic() - began, 1)
+            time.sleep(1.0)
+        raise CheckError(f"the tunnel did not answer in the guest within {deadline} s")
+
+    def cut(self) -> None:
+        """Kill ssh, so that the guest's port refuses connections."""
+        if self.process is not None and self.process.poll() is None:
+            self.process.kill()
+            self.process.wait(timeout=10)
+
+    def close(self) -> bool:
+        """Stop the tunnel and remove the run's key from the guest; answer whether no line of
+        the guest's ``authorized_keys`` still names the run."""
+        self.cut()
+        self.guest.exec(
+            "/bin/sh",
+            "-c",
+            'f="$HOME/.ssh/authorized_keys"; [ ! -f "$f" ] || /usr/bin/sed -i "" "/ $0\\$/d" "$f";'
+            ' [ -s "$f" ] || rm -f "$f"',
+            self.marker,
+        )
+        left = self.guest.exec(
+            "/bin/sh", "-c", 'grep -c -- "$0" "$HOME/.ssh/authorized_keys" 2>/dev/null || true',
+            self.marker,
+        )  # fmt: skip
+        return left.stdout.strip() in ("", "0")
+
+
+class RelayedChannel:
+    """The runner's end of the check channel of an app in a guest, relayed through a folder both
+    machines see: each request is a file ``request-<n>.json``, which the guest's relay
+    (:func:`relay`) answers with ``answer-<n>.json``. It is used as :class:`Channel` is. A
+    field that names a path under ``here``, the shared folder on this Mac, is given to the
+    app as the same path under ``there``, where the guest sees that folder."""
+
+    def __init__(self, folder: Path, *, here: Path, there: str = GUEST_SHARE) -> None:
+        self.folder = folder
+        self.here = str(here)
+        self.there = there
+        self.count = 0
+
+    def _moved(self, value: Any) -> Any:
+        if isinstance(value, str) and value.startswith(self.here + "/"):
+            return self.there + value[len(self.here) :]
+        return value
+
+    def _ask(self, body: dict[str, Any], timeout: float) -> Any:
+        self.count += 1
+        body = {key: self._moved(value) for key, value in body.items()}
+        written = self.folder / f".request-{self.count}.json"
+        written.write_text(json.dumps(body), encoding="utf-8")
+        written.rename(self.folder / f"request-{self.count}.json")
+        answer_file = self.folder / f"answer-{self.count}.json"
+        poll(f"the guest's answer to {body.get('op')}", answer_file.exists, deadline=timeout + 15)
+        answer = json.loads(answer_file.read_text("utf-8"))
+        if answer.get("ok"):
+            return answer.get("value")
+        if answer.get("refused"):
+            raise ChannelError(answer.get("error"))
+        raise CheckError(answer.get("error"))
+
+    def request(self, op: str, *, timeout: float = 30.0, **fields: Any) -> Any:
+        return self._ask({"op": op, "timeout": timeout, **fields}, timeout)
+
+    def eval(self, script: str, **arguments: Any) -> Any:
+        return self.request("eval", script=script, args=arguments)
+
+    def wait(self, what: str, script: str, *, deadline: float = 15.0, **arguments: Any) -> Any:
+        """:meth:`Channel.wait`, made in the guest as one relayed request."""
+        return self._ask(
+            {"op": "relay-wait", "what": what, "script": script, "deadline": deadline,
+             "args": arguments},
+            deadline,
+        )  # fmt: skip
+
+    def close(self) -> None:
+        """The channel itself is closed by the guest's relay when the app quits."""
+
+
+def relay(folder: Path, app: App) -> None:
+    """The guest's side of :class:`RelayedChannel`: answer each request in turn on the app's
+    channel, until a ``quit``, which ends the app as :meth:`App.quit` does and answers its exit
+    status, or until the file ``done`` appears in the folder.
+
+    A new file is looked for by listing the folder. Asked by its name, the guest's view of the
+    shared folder was measured to answer that a file written on the Mac did not exist for 46 s
+    after it was written, until another file was written beside it (KYO-1007)."""
+    count = 0
+    while True:
+        names = set(os.listdir(folder))
+        if "done" in names:
+            return
+        request_file = folder / f"request-{count + 1}.json"
+        if request_file.name not in names:
+            time.sleep(0.05)
+            continue
+        count += 1
+        body = json.loads(request_file.read_text("utf-8"))
+        op = body.pop("op")
+        timeout = body.pop("timeout", 30.0)
+        answer: dict[str, Any]
+        try:
+            if op == "relay-wait":
+                value = app.channel.wait(
+                    body["what"], body["script"], deadline=body["deadline"], **body["args"]
+                )
+            elif op == "quit":
+                value = app.quit()
+            else:
+                value = app.channel.request(op, timeout=timeout, **body)
+            answer = {"ok": True, "value": value}
+        except ChannelError as refusal:
+            answer = {"ok": False, "refused": True, "error": str(refusal)}
+        except (CheckError, OSError, ValueError) as failure:
+            answer = {"ok": False, "error": f"{type(failure).__name__}: {failure}"}
+        written = folder / f".answer-{count}.json"
+        written.write_text(json.dumps(answer, default=str), encoding="utf-8")
+        written.rename(folder / f"answer-{count}.json")
+        if op == "quit":
+            return
+
+
+def guest_app(folder: Path) -> int:
+    """Run in the guest: start the check build against the server named in ``app.json`` in
+    ``folder`` and relay its channel through ``folder`` until it quits.
+
+    ``app.json`` holds the server's ``url`` (the tunnel's port in the guest), its ``token``
+    and the ``project``. The app's connection log is written to ``connection.log`` there, its
+    output to ``app.out``, and what was started, with the commit of the guest's checkout and
+    whether that checkout was changed, to ``started.json``.
+    """
+    config = json.loads((folder / "app.json").read_text("utf-8"))
+    executable = require_check_build()
+    directory = _short_directory()
+    (directory / "app-home").mkdir()
+    channel_path = directory / "channel.sock"
+
+    def git(*arguments: str) -> str:
+        return subprocess.run(  # noqa: S603
+            ["/usr/bin/git", *arguments], cwd=REPO, capture_output=True, text=True, check=False
+        ).stdout.strip()
+
+    forget_settings()
+    environment = {
+        **_scrubbed(dict(os.environ)),
+        "KYOSEI_SERVE_URL": config["url"],
+        "KYOSEI_CHECK_SOCKET": str(channel_path),
+        "KYOSEI_CHECK_TOKEN": config["token"],
+        "KYOSEI_CHECK_FRAME": DEFAULT_FRAME,
+        "CFFIXED_USER_HOME": str(directory / "app-home"),
+        "KYOSEI_PROJECT": config["project"],
+        "KYOSEI_CONNECTION_LOG": str(folder / "connection.log"),
+    }
+    began = time.monotonic()
+    with (folder / "app.out").open("wb") as output:
+        process = subprocess.Popen(  # noqa: S603
+            [str(executable)], env=environment, stdin=subprocess.DEVNULL, stdout=output,
+            stderr=subprocess.STDOUT,
+        )  # fmt: skip
+    status = 1
+    try:
+        channel = None
+        end = began + 30
+        while channel is None and time.monotonic() < end and process.poll() is None:
+            try:
+                channel = Channel(channel_path)
+                channel.request("state")
+            except (OSError, ChannelError):
+                channel = None
+                time.sleep(0.1)
+        started = {
+            "ok": channel is not None,
+            "pid": process.pid,
+            "launch_seconds": round(time.monotonic() - began, 2),
+            "executable_sha256": executable_digest(executable),
+            "commit": git("rev-parse", "HEAD"),
+            "changed_files": git("status", "--porcelain", "--untracked-files=no").splitlines(),
+            "diff_stat": git("diff", "--stat"),
+        }
+        (folder / "started.json").write_text(json.dumps(started, indent=2), encoding="utf-8")
+        if channel is not None:
+            relay(folder, App(process, channel, folder / "app.out", started["launch_seconds"]))
+            status = 0
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=10)
+        forget_settings()
+        shutil.rmtree(directory, ignore_errors=True)
+    return status
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["guest-app"] and len(sys.argv) == 3:
+        sys.exit(guest_app(Path(sys.argv[2])))
+    sys.exit("usage: python harness.py guest-app <folder>")
