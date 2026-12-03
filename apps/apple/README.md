@@ -922,7 +922,10 @@ terminal; the app stops waiting for the session and gives the button back once t
 `GET orchestrator` says the session has ended. Once Claude Code has begun, the chat follows the session and the drawer turns to its
 pane. The chat follows the session in the pane when its id changes (`/clear`, `/resume`), and
 while the session it shows is not live it asks for the project's sessions every three seconds
-and follows one that starts later, however it was started (KYO-966).
+and follows one that starts later, however it was started (KYO-966). When the session it
+followed has ended by the time the project is next read, as when its streams were away while the
+session ended and another started, it shows the project's live session at once; a session a
+person chose from History stays shown while another is live (KYO-991).
 Files and file links need it to hold the `files` permission. Config reads with a token of any
 permission, and its controls need the token to hold the `config` permission.
 
