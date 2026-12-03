@@ -37,7 +37,13 @@ from urllib.parse import urlsplit
 
 from .cmd_controller import Tmux, controller_env, find_tmux
 from .cmd_sessions import recorded_transcript_path
-from .cmd_statusline import read_cache, read_limits, read_weekly_at_start
+from .cmd_statusline import (
+    read_cache,
+    read_limits,
+    read_model_windows,
+    read_model_windows_at_start,
+    read_weekly_at_start,
+)
 from .config import READ_TRANSCRIPTS_KEY, Config, store_home, transcripts_opted_in
 from .errors import KyoseiError
 from .harness import claude_code_auth as auth
@@ -153,6 +159,11 @@ class SessionFacts:
     #: How the session is known to be logged out of Claude Code, read at each build of the
     #: facts; None when it is not known to be (KYO-974, :meth:`LiveSession.logged_out`).
     logged_out: dict | None = None
+    #: The per-model windows of `usage-models.json`, which a program outside Kyosei writes, read
+    #: at each build of the facts; None with no file or no usable window (KYO-1012).
+    model_windows: list | None = None
+    #: The per-model figures first saved for this session, by model name (KYO-1012).
+    model_windows_at_start: dict | None = None
 
 
 def read_line_totals(path: Path) -> transcript.LinesChanged:
@@ -318,6 +329,8 @@ class LiveSession:
             read_cache(self.session_id, self.environ),
             read_weekly_at_start(self.session_id, self.environ),
             self.logged_out(),
+            read_model_windows(self.environ),
+            read_model_windows_at_start(self.session_id, self.environ),
         )
 
     def logged_out(self, now: datetime | None = None) -> dict | None:

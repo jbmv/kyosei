@@ -52,6 +52,52 @@ private func weeklyFacts(_ weekly: String, start: String?) throws -> SessionFact
     #expect(try weeklyFacts(now, start: same).weeklyUsedThisSession == nil)
 }
 
+// MARK: The weekly label's per-model figures (KYO-1012)
+
+private func modelFacts(
+    model: String = "claude-fable-5", windows: String, start: String? = nil
+) throws -> SessionFacts {
+    let first = start.map { #","model_windows_at_start":\#($0)"# } ?? ""
+    let json = #"""
+        {"model":"\#(model)","limits":{"seven_day":{"used_percentage":56,"resets_at":"T1"}},
+        "weekly_at_start":{"used_percentage":50,"resets_at":"T1"},
+        "model_windows":\#(windows)\#(first)}
+        """#
+    return try JSONDecoder().decode(SessionFacts.self, from: Data(json.utf8))
+}
+
+private let fableWindow = #"{"kind":"weekly_scoped","model":"Fable","used_percentage":62,"resets_at":"2026-12-03T19:00:01.000Z"}"#
+
+@Test func theWeeklyLabelCarriesTheModelWindowAndItsPoints() throws {
+    let start = #"{"Fable":{"used_percentage":58,"resets_at":"2026-12-03T19:00:00.000Z"}}"#
+    let facts = try modelFacts(windows: "[\(fableWindow)]", start: start)
+    let weekly = try #require(facts.limits?.seven_day)
+    #expect(facts.weeklyLabelText(name: "Weekly", window: weekly) == "Weekly: 56% (62%) ↓6 (4)")
+}
+
+@Test func theWeeklyLabelIsAsItWasWithNoModelWindow() throws {
+    let facts = try weeklyFacts(#"{"used_percentage":56,"resets_at":"T1"}"#, start: nil)
+    let weekly = try #require(facts.limits?.seven_day)
+    #expect(facts.weeklyLabelText(name: "Weekly", window: weekly) == "Weekly: 56%")
+}
+
+@Test func theModelWindowIsChosenByTheSessionsModelName() throws {
+    let other = #"{"kind":"weekly_scoped","model":"Opus","used_percentage":10,"resets_at":null}"#
+    let both = "[\(other),\(fableWindow)]"
+    #expect(try modelFacts(model: "claude-FABLE-5", windows: both).shownModelWindow?.model == "Fable")
+    #expect(try modelFacts(model: "claude-sonnet", windows: both).shownModelWindow == nil)
+    #expect(try modelFacts(model: "claude-sonnet", windows: "[\(other)]").shownModelWindow?.model == "Opus")
+}
+
+@Test func aModelWindowIsTheSameWindowWhenItsResetDiffersByUnderAMinute() throws {
+    let near = #"{"Fable":{"used_percentage":58,"resets_at":"2026-12-03T19:00:00.000Z"}}"#
+    #expect(try modelFacts(windows: "[\(fableWindow)]", start: near).modelPointsUsedThisSession == 4)
+    let later = #"{"Fable":{"used_percentage":58,"resets_at":"2026-12-03T18:58:00.000Z"}}"#
+    #expect(try modelFacts(windows: "[\(fableWindow)]", start: later).modelPointsUsedThisSession == nil)
+    let zero = #"{"Fable":{"used_percentage":62,"resets_at":"2026-12-03T19:00:00.000Z"}}"#
+    #expect(try modelFacts(windows: "[\(fableWindow)]", start: zero).modelPointsUsedThisSession == nil)
+}
+
 // MARK: Whether a stream still carries its session (KYO-725)
 
 private func readyFrame(state: String?, text: String?) -> ServerEvent {

@@ -19,6 +19,7 @@ import subprocess
 import threading
 import time
 import urllib.parse
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -590,6 +591,72 @@ def test_a_changed_limits_file_is_read_again_without_a_restart(
     # The stream says so too, though no reply of this session followed the change.
     event = opened.event("facts")
     assert event["facts"]["limits"]["five_hour"]["used_percentage"] == 61.0
+
+
+def write_model_windows(store_home: Path, windows: list) -> None:
+    (store_home / "usage-models.json").write_text(
+        json.dumps({"read_at": datetime.now(UTC).isoformat(), "windows": windows}),
+        encoding="utf-8",
+    )
+
+
+MODEL_WINDOW = {
+    "kind": "weekly_scoped",
+    "model": "Fable",
+    "used_percentage": 12.5,
+    "resets_at": 4_000_000_000,
+}
+
+
+def test_facts_carry_the_per_model_windows(bed: Bed, store_home: Path) -> None:
+    bed.write_transcript(bed.rows(source=FACTS_FILE))
+    write_model_windows(store_home, [MODEL_WINDOW])
+    windows = json_body(bed.get(f"{SESSIONS}/{OLD}/turns"))["facts"]["model_windows"]
+    assert windows == [
+        {
+            "kind": "weekly_scoped",
+            "model": "Fable",
+            "used_percentage": 12.5,
+            "resets_at": "2096-10-02T07:06:40.000Z",
+        }
+    ]
+
+
+def test_facts_state_no_model_windows_without_a_usable_file(bed: Bed, store_home: Path) -> None:
+    bed.write_transcript(bed.rows(source=FACTS_FILE))
+    path = store_home / "usage-models.json"
+    assert json_body(bed.get(f"{SESSIONS}/{OLD}/turns"))["facts"]["model_windows"] is None
+    path.write_text('{"read_at": "2026-', encoding="utf-8")  # partly written
+    assert json_body(bed.get(f"{SESSIONS}/{OLD}/turns"))["facts"]["model_windows"] is None
+    write_model_windows(store_home, [{"kind": "weekly_scoped", "model": "X"}])
+    assert json_body(bed.get(f"{SESSIONS}/{OLD}/turns"))["facts"]["model_windows"] is None
+
+
+def test_a_changed_model_windows_file_reaches_the_stream(
+    bed: Bed, store_home: Path, stream
+) -> None:
+    bed.write_transcript(bed.rows(source=FACTS_FILE))
+    write_model_windows(store_home, [MODEL_WINDOW])
+    opened = stream()
+    assert opened.event("ready")["facts"]["model_windows"][0]["used_percentage"] == 12.5
+    write_model_windows(store_home, [{**MODEL_WINDOW, "used_percentage": 40}])
+    event = opened.event("facts")
+    assert event["facts"]["model_windows"][0]["used_percentage"] == 40
+
+
+def test_facts_carry_the_per_model_figure_first_saved_for_the_session(
+    bed: Bed, store_home: Path
+) -> None:
+    bed.write_transcript(bed.rows(source=FACTS_FILE))
+    facts = json_body(bed.get(f"{SESSIONS}/{OLD}/turns"))["facts"]
+    assert facts["model_windows_at_start"] is None
+    first = {"Fable": {"used_percentage": 9, "resets_at": 4_000_000_000}}
+    entry = {"model_windows_at_start": first}
+    (store_home / "prompt-cache.json").write_text(
+        json.dumps({"sessions": {OLD: entry}}), encoding="utf-8"
+    )
+    found = json_body(bed.get(f"{SESSIONS}/{OLD}/turns"))["facts"]["model_windows_at_start"]
+    assert found == {"Fable": {"used_percentage": 9.0, "resets_at": "2096-10-02T07:06:40.000Z"}}
 
 
 # ------------------------------------------- KYO-974: a session logged out of Claude Code

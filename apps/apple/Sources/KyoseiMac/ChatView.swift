@@ -41,7 +41,8 @@ struct ChatView: View {
                     if let window = limits.seven_day {
                         LimitLabel(
                             name: "Weekly", window: window,
-                            usedThisSession: feed.facts?.weeklyUsedThisSession)
+                            text: feed.facts?.weeklyLabelText(name: "Weekly", window: window),
+                            modelName: feed.facts?.shownModelWindow?.model)
                     }
                 }
                 if let facts = feed.facts {
@@ -195,8 +196,10 @@ struct ContextMeter: View {
 struct LimitLabel: View {
     let name: String
     let window: SessionFacts.Limits.Window
-    /// Points of this window used since the session's first reading, when known (KYO-717).
-    var usedThisSession: Int?
+    /// The label's text when the facts state more than the window (KYO-717, KYO-1012).
+    var text: String?
+    /// The model the parenthesised figure belongs to, named in the help text (KYO-1012).
+    var modelName: String?
 
     private var resets: String {
         let stamps = ISO8601DateFormatter()
@@ -211,10 +214,7 @@ struct LimitLabel: View {
     @State private var shown = false
 
     var body: some View {
-        Text(
-            "\(name): \(Int(window.used_percentage.rounded()))%"
-                + (usedThisSession.map { " ↓\($0)" } ?? "")
-        )
+        Text(text ?? "\(name): \(Int(window.used_percentage.rounded()))%")
             .monospacedDigit()
             .foregroundStyle(window.used_percentage >= 90 ? Color.red : window.used_percentage >= 75 ? Color.orange : Color.secondary)
             .contentShape(Rectangle())
@@ -222,7 +222,8 @@ struct LimitLabel: View {
             .onHover { shown = $0 }
             .onTapGesture { shown.toggle() }
             .popover(isPresented: $shown, arrowEdge: .top) {
-                Text(resets).font(.system(size: 12)).padding(10)
+                Text(modelName.map { "\(resets). Figure in parentheses: \($0)." } ?? resets)
+                    .font(.system(size: 12)).padding(10)
             }
     }
 }

@@ -466,12 +466,14 @@ first reply:
 
 ```
 facts:   at, model, effort, git_branch, permission_mode, context, lines, limits, cache,
-         weekly_at_start, logged_out
+         weekly_at_start, model_windows, model_windows_at_start, logged_out
 context: tokens, window, percent
 lines:   added, removed
 limits:  five_hour, seven_day, read_at    (each window: used_percentage, resets_at)
 cache:   warm, expires_at, recache_tokens_if_cold, read_at
 weekly_at_start: used_percentage, resets_at    (resets_at as in the limits)
+model_windows: a list of kind, model, used_percentage, resets_at    (resets_at an ISO time or null)
+model_windows_at_start: model name -> used_percentage, resets_at
 logged_out: source, reason, at, text
 ```
 
@@ -523,6 +525,29 @@ session (KYO-717), kept in the session's entry of `$KYOSEI_HOME/prompt-cache.jso
 unchanged through every later write of it. A client measures the session's own use as the
 difference between the current weekly `used_percentage` and this one, when the two windows have
 the same `resets_at`, an ISO time as in `limits`. It is `null` when none was saved.
+
+`model_windows` are weekly usage windows for single models, read from
+`$KYOSEI_HOME/usage-models.json` (KYO-1012). Claude Code's status line input carries no such
+window, so the file is written by a program that is no part of Kyosei; Kyosei only reads it,
+on each build of the facts, and writes nothing to it. Its shape is:
+
+```
+{ "read_at": "<ISO time>",
+  "windows": [ { "kind": "weekly_scoped", "model": "<display name>",
+                 "used_percentage": <0 to 100>, "resets_at": <epoch seconds or null> } ] }
+```
+
+The file may be met partly written; a file that does not parse, or a window that is not
+well formed, is ignored, and `model_windows` is `null` when no window is left. Two rules keep a
+stale figure from being shown: a window whose `resets_at` has passed is left out, and a file
+whose `read_at` is missing or more than a day old gives no window. `kyo statusline` saves the
+first figure of each model's window that it finds in the file during a session, by model name
+and by the rule of `weekly_at_start`, in the session's entry of `prompt-cache.json`, and the
+facts give it as `model_windows_at_start`. A window's `resets_at` can differ by a second
+between reads of the same window, so a client takes two figures as one window when their
+reset times differ by less than a minute. The Mac app shows the window whose model name the
+session's model name contains, or the file's only window, in parentheses after the weekly
+percentage and the points used since the session's first figure.
 
 `cache` is this session's prompt cache as `kyo statusline` last saved it (KYO-715). After the
 main conversation's first response, Claude Code's status line input carries `prompt_cache`

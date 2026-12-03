@@ -500,3 +500,84 @@ def test_plain_form_exits_zero_on_odd_rate_limits(store_home: Path) -> None:
     for payload in ({"rate_limits": []}, {"rate_limits": {"a": None, "b": [1, "x"]}}):
         run = statusline(payload)
         assert run.code == 0 and run.out == ""
+
+
+# ------------------------------------------- the per-model windows file (KYO-1012)
+
+
+def _models(store_home: Path, windows: list, read_at: datetime) -> None:
+    store_home.mkdir(parents=True, exist_ok=True)
+    (store_home / "usage-models.json").write_text(
+        json.dumps({"read_at": read_at.isoformat(), "windows": windows}), encoding="utf-8"
+    )
+
+
+def _window(**fields) -> dict:
+    return {
+        "kind": "weekly_scoped",
+        "model": "Fable",
+        "used_percentage": 30,
+        "resets_at": 4_000_000_000,
+        **fields,
+    }
+
+
+def test_read_model_windows_returns_the_well_formed_windows(store_home: Path) -> None:
+    now = datetime.now(UTC)
+    _models(
+        store_home,
+        [
+            _window(),
+            _window(model="Opus", resets_at=None),
+            _window(used_percentage="x"),
+            _window(model=""),
+            _window(used_percentage=101),
+            _window(kind="other"),
+        ],
+        now,
+    )
+    shown = cmd_statusline.read_model_windows(now=now)
+    assert [w["model"] for w in shown] == ["Fable", "Opus"]
+    assert shown[1]["resets_at"] is None
+
+
+def test_read_model_windows_is_none_without_a_usable_file(store_home: Path) -> None:
+    assert cmd_statusline.read_model_windows() is None
+    store_home.mkdir(parents=True, exist_ok=True)
+    (store_home / "usage-models.json").write_text('{"read_at": ', encoding="utf-8")
+    assert cmd_statusline.read_model_windows() is None
+    _models(store_home, [], datetime.now(UTC))
+    assert cmd_statusline.read_model_windows() is None
+
+
+def test_a_window_whose_reset_has_passed_is_left_out(store_home: Path) -> None:
+    now = datetime.now(UTC)
+    _models(store_home, [_window(resets_at=1_000_000_000), _window(model="Opus")], now)
+    assert [w["model"] for w in cmd_statusline.read_model_windows(now=now)] == ["Opus"]
+
+
+def test_a_file_read_more_than_a_day_ago_gives_no_window(store_home: Path) -> None:
+    now = datetime.now(UTC)
+    _models(store_home, [_window()], now - timedelta(hours=25))
+    assert cmd_statusline.read_model_windows(now=now) is None
+    _models(store_home, [_window()], now - timedelta(hours=23))
+    assert cmd_statusline.read_model_windows(now=now) is not None
+
+
+def test_a_session_keeps_the_first_figure_of_each_model_window(store_home: Path) -> None:
+    now = datetime.now(UTC)
+    _models(store_home, [_window(used_percentage=62), _window(model="Opus")], now)
+    assert statusline({"session_id": "m1"}).code == 0
+    later = [_window(used_percentage=70), _window(model="Opus", used_percentage=5)]
+    _models(store_home, later, now)
+    assert statusline({"session_id": "m1"}).code == 0
+    saved = saved_sessions(store_home)["m1"]["model_windows_at_start"]
+    assert saved["Fable"] == {"used_percentage": 62.0, "resets_at": 4_000_000_000}
+    read = cmd_statusline.read_model_windows_at_start("m1")
+    assert read["Fable"]["resets_at"] == "2096-10-02T07:06:40.000Z"
+    assert cmd_statusline.read_model_windows_at_start("other") is None
+
+
+def test_no_model_window_figure_is_saved_without_the_file(store_home: Path) -> None:
+    assert statusline({"session_id": "m2"}).code == 0
+    assert not cache_file(store_home).exists()
