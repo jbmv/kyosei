@@ -687,9 +687,14 @@ NO_LOGIN = {"loggedIn": False, "authMethod": "none", "loginExpiresAt": None}
 def test_facts_state_an_ended_login_that_claude_auth_status_reports(
     bed: Bed, tmp_path: Path, monkeypatch
 ) -> None:
-    """Before any request has been refused: the login of the session's configuration has ended."""
+    """A login that has ended outranks the transcript's own refusal (KYO-974).
+
+    A session that has answered since is set aside (KYO-980), so the transcript ends on a
+    refused request here.
+    """
+    rows = _login_rows()
     _fake_auth_status(bed, tmp_path, monkeypatch, **NO_LOGIN)
-    bed.write_transcript(bed.rows(source=FACTS_FILE))
+    bed.write_transcript(bed.rows(source=FACTS_FILE) + [rows["prompt"], rows["refused"]])
     assert json_body(bed.get(f"{SESSIONS}/{OLD}/turns"))["facts"]["logged_out"] == {
         "source": "auth-status",
         "reason": "not-logged-in",
@@ -704,8 +709,9 @@ def test_the_stream_says_when_a_login_is_made_with_no_row_of_the_transcript(
     """Logged in from another session or a shell: this session's transcript gains nothing."""
     from kyosei.harness import claude_code_auth
 
+    rows = _login_rows()
     printed = _fake_auth_status(bed, tmp_path, monkeypatch, **NO_LOGIN)
-    bed.write_transcript(bed.rows(source=FACTS_FILE))
+    bed.write_transcript(bed.rows(source=FACTS_FILE) + [rows["prompt"], rows["refused"]])
     opened = stream()
     assert opened.event("ready")["facts"]["logged_out"]["source"] == "auth-status"
     renewed = {"loggedIn": True, "authMethod": "claude.ai", "loginExpiresAt": "2099-01-01T00:00Z"}
@@ -715,6 +721,27 @@ def test_the_stream_says_when_a_login_is_made_with_no_row_of_the_transcript(
     )
     claude_code_auth.forget()
     assert opened.event("facts")["facts"]["logged_out"] is None
+
+
+def test_a_session_answering_with_no_login_to_see_is_not_logged_out_until_refused(
+    bed: Bed, tmp_path: Path, monkeypatch, stream
+) -> None:
+    """KYO-980: credentials only in the session's environment, which `claude auth status`,
+    run in this server's environment, cannot see. The session's replies outrank that reading
+    until a request is refused, and the stream then says so."""
+    rows = _login_rows()
+    _fake_auth_status(bed, tmp_path, monkeypatch, **NO_LOGIN)
+    bed.write_transcript(bed.rows(source=FACTS_FILE))
+    assert json_body(bed.get(f"{SESSIONS}/{OLD}/turns"))["facts"]["logged_out"] is None
+    opened = stream()
+    assert opened.event("ready")["facts"]["logged_out"] is None
+    bed.append([rows["prompt"], rows["refused"]])
+    assert opened.event("facts")["facts"]["logged_out"] == {
+        "source": "auth-status",
+        "reason": "not-logged-in",
+        "at": None,
+        "text": None,
+    }
 
 
 # ------------------------------------------- KYO-717: the weekly figure first read

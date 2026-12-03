@@ -151,6 +151,8 @@ time limit · Please run /login`` (2.1.327) or ``Please run /login · API Error:
 recorded as their turn. A ``/login`` that worked prints ``Login successful`` (measured on
 2.1.245, 2.1.327 and 2.1.329). :attr:`SessionTranscript.latest_login_refusal` is the latest
 such refusal with neither a reply the model wrote nor a successful ``/login`` after it.
+:attr:`SessionTranscript.latest_answer` is the time of the latest reply the model wrote with
+no such refusal after it, the evidence that the session is answering (KYO-980).
 """
 
 from __future__ import annotations
@@ -2006,6 +2008,7 @@ class SessionTranscript:
         self._latest_facts: ReplyFacts | None = None
         self._permission_mode: str | None = None
         self._login_refusal: LoginRefusal | None = None
+        self._answer: str | None = None
 
     @property
     def turns(self) -> list[Turn]:
@@ -2051,6 +2054,15 @@ class SessionTranscript:
         that shows the login works again: a reply the model wrote, or ``Login successful``
         printed by ``/login`` (KYO-974). None otherwise."""
         return self._login_refusal
+
+    @property
+    def latest_answer(self) -> str | None:
+        """When the model last wrote a reply, if no request refused for the session's login was
+        recorded after it; None otherwise (KYO-980).
+
+        A ``/login`` does not bring back an answer recorded before a refusal: only a reply the
+        model writes after it shows that the session is answering."""
+        return self._answer
 
     def holds_call(self, call_id: str) -> bool:
         """Whether a tool call with this id has been read from the file (KYO-940)."""
@@ -2177,8 +2189,10 @@ class SessionTranscript:
         if record.get("isApiErrorMessage") is True and record.get("error") == _LOGIN_REFUSED:
             said = "".join(block["text"] for block in blocks if is_text_block(block)).strip()
             self._login_refusal = LoginRefusal(stamp, said)
+            self._answer = None
         elif message.get("model") not in (None, _SYNTHETIC_MODEL):
             self._login_refusal = None  # the model answered, so the login stood
+            self._answer = stamp
         usage = _usage_of(message.get("usage"))
         if usage is not None:
             held.usage = usage
