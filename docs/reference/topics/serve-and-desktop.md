@@ -413,6 +413,22 @@ others, refuses with 404 an image that is not the person's or whose data cannot 
 and serves only PNG, JPEG, GIF and WebP. `index` keeps its position in the message, so
 an image the route cannot serve leaves a gap.
 
+**Files an agent sends the person (KYO-993).** A `SendUserFile` call names its files by
+absolute path on the server's machine, which a client on another machine cannot open. When
+the lists hold such a call, the response, and the stream's `transcript` frame, also hold
+`sent_files`: one entry per call, `{"call_id", "files"}`, and one entry per file, `{"given",
+"name", "media_type", "image", "root", "path", "session", "state", "reason", "detail"}`.
+`state` is `served` when the file lies under a root the file routes serve (the code and store
+repositories, and the session's scratchpad directory as it recorded it with
+`kyo sessions scratch`) and the blob route would return it; `root`, `path` and, for the
+`scratch` root, `session` then say where to ask for it (see "Reading a project's files"). It
+is `gone` when the path lies under such a root and no file is there, and `not-served`
+otherwise, with `reason` and `detail` saying why: `outside-every-root`, `scratch-not-recorded` for a session that
+recorded no scratchpad directory, or the file route's own reason for a file inside a root that
+it refuses, such as `not-shown` for a file git ignores. A path outside every root is placed by
+its text alone, and nothing at it is read, so naming a path in a transcript does not widen
+what the server reads. The key is absent from a response whose lists hold no such call.
+
 `thinking` is the text the transcript records for a reply's thinking, or `null` when it
 records none, and `thinking_omitted` counts the thinking blocks that record only a
 signature. Claude Code writes most thinking blocks that way, so a reply usually has `null`
@@ -587,7 +603,7 @@ the route that holds the message, so neither shows that the session is still bei
 | Frame | `data` |
 |---|---|
 | `event: ready` | `session_id`, `cursor`, `pane`, `screen`, `terminal`, `reply_in_progress`, `pending_tool_calls`, `facts`, `held`, `agenda`, `draft`: the state when the stream opened; `held` describes the held message without its text, or is `null`, and `agenda` and `draft` are each `{"etag": ...}` |
-| `event: transcript` | `session_id`, `cursor`, and the six lists above, new or changed objects only; and `pending_tool_calls`, in a frame where that list has changed |
+| `event: transcript` | `session_id`, `cursor`, and the six lists above, new or changed objects only; `pending_tool_calls`, in a frame where that list has changed; and `sent_files`, in a frame whose tool calls include a `SendUserFile` call |
 | `event: facts` | `session_id`, `facts`: the session's facts, whenever a new reply, a change of permission mode, a line changed by the session or a subagent, new usage limits saved by any session, or a change in whether the session is known to be logged out change them |
 | `event: reply` | `session_id`, `text`: the reply being drawn on screen, or `null` when there is none |
 | `event: screen` | `session_id`, `screen`: the classification, whenever it changes |

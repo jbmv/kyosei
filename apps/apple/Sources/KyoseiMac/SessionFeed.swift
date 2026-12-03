@@ -1824,6 +1824,33 @@ final class SessionFeed {
                         + (reply?.status == 200 ? String(reply?.data.count ?? 0) : "null")
                         + #", "text": \#(text), "data": \#(data), "error": \#(filesProblem(reply))}"#)
             }
+        case "sent":
+            // KYO-993: a file an agent sent the person, fetched by the root and path the server
+            // placed it in, as the Files view fetches a file, and answered apart from that view
+            // so that a picture in the chat does not become the open file.
+            Task {
+                let reply = try? await client.files(
+                    project: project, segments: [root] + (session.map { [$0] } ?? []) + ["blob"] + parts,
+                    token: token)
+                guard project == self.project else { return }
+                let type = reply?.contentType ?? ""
+                let mediaType = type.split(separator: ";").first.map {
+                    $0.trimmingCharacters(in: .whitespaces)
+                }
+                var text = "null"
+                var data = "null"
+                if let reply, reply.status == 200 {
+                    if type.lowercased().contains("charset=") {
+                        text = quoted(String(decoding: reply.data, as: UTF8.self))
+                    } else if let mediaType, mediaType.hasPrefix("image/") {
+                        data = quoted("data:\(mediaType);base64,\(reply.data.base64EncodedString())")
+                    }
+                }
+                send(
+                    "filesSent",
+                    #"{\#(named), "status": \#(reply?.status ?? 0), "media_type": \#(quoted(mediaType)), "#
+                        + #""text": \#(text), "data": \#(data), "error": \#(filesProblem(reply))}"#)
+            }
         case "resolve":
             guard let given = body["given"] as? String else { return }
             Task {
