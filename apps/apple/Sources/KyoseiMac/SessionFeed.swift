@@ -435,17 +435,19 @@ final class SessionFeed {
         Task { await readProjects(list: true) }
     }
 
-    /// Reads the server's projects when `list` is set or none has been read, then the
-    /// sessions of every project that can be opened, one project after another, and tells
-    /// the page. The reads were made in a task group until KYO-813: with seventeen projects
+    /// Reads the server's projects when `list` is set or none has been read, then the live
+    /// sessions of every project, and tells the page. They are one request,
+    /// `GET /v1/live-sessions` (KYO-1002); a project the server lists with no sessions has no
+    /// link. A server older than that route answers it 404, and is then asked for each
+    /// project's own session list, one project after another, until the server's projects are
+    /// next read. Those reads were made in a task group until KYO-813: with seventeen projects
     /// open, a child's completion aborted the process (`__cxa_pure_virtual` under
     /// `AsyncTask::completeFuture`) within seconds of launch, and read one at a time it did not.
     /// Why the group aborted is not established.
-    /// `kyo serve` has no route that lists live sessions across projects, so each project's
-    /// own list is asked for; a project that refuses its list has no link.
     private func readProjects(list: Bool) async {
         let client = client
         if list || served == nil {
+            liveRouteMissing = nil
             do {
                 let rows = try await client.projects()
                 guard !Task.isCancelled, client.base == self.client.base else { return }
@@ -459,6 +461,13 @@ final class SessionFeed {
             }
         }
         if let served {
+            switch await readLiveSessions(served: served, client: client) {
+            case .cancelled: return
+            case .read:
+                sendProjects()
+                return
+            case .routeMissing: break
+            }
             let names = served.filter(\.can_open).map(\.name)
             typealias Read = (name: String, rows: [SessionRow]?, needed: String?)
             var reads: [Read] = []
@@ -492,6 +501,64 @@ final class SessionFeed {
             }
         }
         sendProjects()
+    }
+
+    /// What one read of `GET /v1/live-sessions` came to (KYO-1002).
+    private enum LiveRead {
+        /// The live sessions are taken, or the read failed and that is said.
+        case read
+        /// The window turned to another server or the task was cancelled while it was out.
+        case cancelled
+        /// The server has no such route, so each project's own list is read instead.
+        case routeMissing
+    }
+
+    /// The server found to have no `GET /v1/live-sessions`, until its projects are next read:
+    /// a server started before KYO-1002, which may be restarted on a newer build meanwhile.
+    private var liveRouteMissing: URL?
+
+    /// Reads the live sessions of every project in one request and takes them, or says why
+    /// it failed. A project the server lists with no sessions has no link, and among the
+    /// projects that can be opened it counts as a list that failed, as its own read did.
+    private func readLiveSessions(served: [ProjectRow], client: ServeClient) async -> LiveRead {
+        guard liveRouteMissing != client.base else { return .routeMissing }
+        let projects: [LiveProject]
+        do {
+            projects = try await client.liveSessions()
+        } catch {
+            guard !Task.isCancelled, client.base == self.client.base else { return .cancelled }
+            if ServeClient.routeMissing(error) {
+                liveRouteMissing = client.base
+                log.write(
+                    "kyo serve has no live-sessions route, so each project's session list is read")
+                return .routeMissing
+            }
+            noteProjectsTrouble("the live sessions failed: \(ConnectionLog.words(error))")
+            liveSessions = [:]
+            if client.token == self.client.token, let needed = ServeClient.tokenNeeded(error) {
+                tokenNeeded = needed
+            }
+            return .read
+        }
+        guard !Task.isCancelled, client.base == self.client.base else { return .cancelled }
+        let names = Set(served.filter(\.can_open).map(\.name))
+        var found: [String: [SessionRow]] = [:]
+        var failures: [String] = []
+        for project in projects {
+            if let rows = project.sessions {
+                found[project.name] = rows.filter(\.live)
+            } else if names.contains(project.name) {
+                failures.append("\(project.name): \(project.problem ?? "no reason given")")
+            }
+        }
+        noteProjectsTrouble(
+            failures.first.map {
+                "\(failures.count) of \(names.count) session lists failed, the first: \($0)"
+            })
+        liveSessions = found
+        // The server answered the read, so it accepts the token the read carried.
+        if client.token == self.client.token { tokenNeeded = nil }
+        return .read
     }
 
     /// Writes what the projects reads have to say of a failure when it differs from what they

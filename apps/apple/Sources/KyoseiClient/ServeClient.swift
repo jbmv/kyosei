@@ -106,6 +106,52 @@ private struct ProjectList: Decodable {
     let projects: [ProjectRow]
 }
 
+/// One project of `GET /v1/live-sessions` (KYO-1002): the sessions a process runs on, or why
+/// they could not be read.
+public struct LiveProject: Decodable, Sendable {
+    public let name: String
+    /// The project's live sessions in the server's order, each row as the project's own
+    /// session list gives it, or nil when they could not be read.
+    public let sessions: [SessionRow]?
+    /// Why the sessions could not be read, in the words of the refusal the project's own
+    /// session list would give, or what was wrong with its list of sessions; nil otherwise.
+    public let problem: String?
+    /// The status the project's own session list would have answered with.
+    public let status: Int?
+
+    public init(name: String, sessions: [SessionRow]?, problem: String? = nil, status: Int? = nil) {
+        self.name = name
+        self.sessions = sessions
+        self.problem = problem
+        self.status = status
+    }
+}
+
+private struct LiveProjectList: Decodable {
+    let projects: [LiveProject]
+}
+
+extension ServeClient {
+    /// The live sessions of every project the server serves, in one request (KYO-1002), in
+    /// place of one session list for each project. It is a session read, so it carries the
+    /// device token. A server started before the route existed answers 404, which
+    /// `routeMissing` recognises.
+    public func liveSessions() async throws -> [LiveProject] {
+        try Self.liveSessions(in: await read("v1/live-sessions").data)
+    }
+
+    static func liveSessions(in data: Data) throws -> [LiveProject] {
+        try JSONDecoder().decode(LiveProjectList.self, from: data).projects
+    }
+
+    /// Whether a read was refused because the server has no such route, as a `kyo serve`
+    /// older than the route answers it.
+    public static func routeMissing(_ error: Error) -> Bool {
+        guard case ServeError.status(404, _) = error else { return false }
+        return true
+    }
+}
+
 /// What the page's project dropdown and session links are drawn from (KYO-761): the window's
 /// project, the server's projects, and each project's live sessions.
 public enum ProjectsFrame {
