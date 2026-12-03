@@ -449,6 +449,7 @@ Dates are UTC, so a record completed in the evening west of Greenwich can carry 
 
 ## engine
 
+- **2026-12-03** — `KYO-980` (bug) — A session whose credentials are only in its own environment reads as logged out
 - **2026-11-20** — `KYO-984` (bug) — A running monitor is not counted as background work, so the app says "Waiting for you…"
 - **2026-11-20** — `KYO-983` (task) — A stale file anchor's prompt line quotes what was anchored
 - **2026-11-20** — `KYO-981` (task) — A file anchor's context is matched only when its text is blank or repeated
@@ -682,6 +683,12 @@ Dates are UTC, so a record completed in the evening west of Greenwich can carry 
 
 ## (no scope declared)
 
+- **2026-12-03** — `KYO-1004` (bug) — kyo serve's log is not bounded and holds one line for every polled read
+- **2026-12-03** — `KYO-1003` (bug) — A project whose store cannot be opened closes a session request without an answer
+- **2026-12-03** — `KYO-999` (bug) — The preview of a sent prompt lacks the links and images the landed turn shows
+- **2026-12-03** — `KYO-998` (bug) — A path under a session's scratchpad directory written in a reply is not a link a client on another machine can open
+- **2026-12-03** — `KYO-997` (task) — The Mac app's check harness can run inside a macOS guest
+- **2026-12-03** — `KYO-996` (task) — An item of the session's list can carry an anchor to a place in a transcript or a record
 - **2026-12-03** — `KYO-995` (task) — The History view's blank landing page shows the project's sessions when the drawer is not docked
 - **2026-12-03** — `KYO-994` (bug) — The idle timer warms a session's cache only once while subagents run, so a subagent that outlasts the next expiry returns to a cold cache
 - **2026-12-03** — `KYO-993` (bug) — Files an agent sends with SendUserFile are not drawn in the chat, and cannot be opened from another machine
