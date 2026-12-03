@@ -22,6 +22,15 @@ the :data:`CACHE_SESSIONS_KEPT` most recently read; an older session's entry is 
 when a newer one is saved. Each write replaces the file whole under an ``flock`` on a
 lock file beside it, so two sessions replying at once do not drop each other's entry.
 
+UNRECOGNISED KEYS (KYO-1010). A key of ``rate_limits`` that is not one of :data:`WINDOWS`
+is a window this build does not read, and the documentation lists none beyond those two and
+``spend_limit``. Its name is saved in the limits file under ``unrecognised``, with the time
+it was last seen, and the names of the keys one level inside it when its value is an object
+or a list of objects. No value is saved. ``kyo statusline --print`` lists them. The names
+are kept from one reply to the next, so a reply without them does not erase them, and the
+:data:`UNRECOGNISED_KEPT` most recently seen are kept so that arbitrary keys cannot grow
+the file.
+
 A status line command runs often and its failure shows in the person's terminal, so the
 plain form exits 0 and prints nothing on any error: unreadable input, a malformed
 document, an unwritable home. ``--install``, ``--uninstall`` and ``--print`` manage the
@@ -63,6 +72,13 @@ CACHE_SESSIONS_KEPT = 50
 #: The two windows Claude Code reports, in the order the status row shows them, with
 #: the word each is shown by.
 WINDOWS: tuple[tuple[str, str], ...] = (("five_hour", "5-hour"), ("seven_day", "weekly"))
+
+#: KYO-1010: how many unrecognised names the limits file keeps, the most recently seen.
+UNRECOGNISED_KEPT = 40
+
+#: How many inner key names are kept for one unrecognised key, and the longest name kept.
+INNER_KEYS_KEPT = 20
+NAME_LENGTH_KEPT = 80
 
 #: The ``statusLine`` entry ``--install`` writes and ``--uninstall`` removes.
 STATUS_LINE = {"type": "command", "command": "kyo statusline"}
@@ -115,6 +131,69 @@ def windows_from(document: object) -> dict[str, dict]:
     return found
 
 
+def _name(key: str) -> str:
+    return key[:NAME_LENGTH_KEPT]
+
+
+def unrecognised_from(document: object) -> dict[str, list[str]]:
+    """The keys of ``rate_limits`` this build does not read, each with its inner key names.
+
+    Names only, never a value (KYO-1010). The inner names are those one level inside an
+    object value, or inside the objects of a list value; they are empty for any other value.
+    """
+    if not isinstance(document, dict):
+        return {}
+    limits = document.get("rate_limits")
+    if not isinstance(limits, dict):
+        return {}
+    known = {key for key, _word in WINDOWS}
+    found: dict[str, list[str]] = {}
+    for key, value in limits.items():
+        if key in known:
+            continue
+        objects = value if isinstance(value, list) else [value]
+        inner: list[str] = []
+        for item in objects:
+            if not isinstance(item, dict):
+                continue
+            for name in item:
+                if _name(name) not in inner:
+                    inner.append(_name(name))
+        found[_name(key)] = inner[:INNER_KEYS_KEPT]
+        if len(found) >= UNRECOGNISED_KEPT:
+            break
+    return found
+
+
+def _saved_document(path: Path) -> dict:
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return {}
+    return document if isinstance(document, dict) else {}
+
+
+def _unrecognised_in(document: Mapping) -> dict[str, dict]:
+    saved = document.get("unrecognised")
+    if not isinstance(saved, dict):
+        return {}
+    found: dict[str, dict] = {}
+    for name, entry in saved.items():
+        if not isinstance(entry, dict):
+            continue
+        seen, keys = entry.get("last_seen"), entry.get("keys")
+        found[name] = {
+            "last_seen": seen if isinstance(seen, str) else None,
+            "keys": [k for k in keys if isinstance(k, str)] if isinstance(keys, list) else [],
+        }
+    return found
+
+
+def read_unrecognised(environ: Mapping[str, str] | None = None) -> dict[str, dict]:
+    """The saved unrecognised names, each ``{"last_seen": ISO time, "keys": [names]}``."""
+    return _unrecognised_in(_saved_document(limits_path(environ)))
+
+
 def _percent(used: float) -> int:
     # Half up: round() would send an exact half to the even neighbour.
     return int(math.floor(used + 0.5))
@@ -129,10 +208,31 @@ def status_row(windows: Mapping[str, dict]) -> str:
     )
 
 
-def save_limits(path: Path, windows: Mapping[str, dict], read_at: datetime) -> None:
-    """Replace the file whole, so a reader never sees half of a write."""
+def save_limits(
+    path: Path,
+    windows: Mapping[str, dict],
+    read_at: datetime,
+    unrecognised: Mapping[str, list[str]] | None = None,
+) -> None:
+    """Replace the file whole, so a reader never sees half of a write.
+
+    ``unrecognised`` (KYO-1010) is merged into the names the file already holds. With no
+    ``windows`` the file's windows and ``read_at`` stay as they are and only the names change.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
-    _replace_json(path, {"read_at": _iso(read_at), **windows})
+    with _locked(path):
+        previous = _saved_document(path)
+        names = _unrecognised_in(previous)
+        for name, inner in (unrecognised or {}).items():
+            names[name] = {"last_seen": _iso(read_at), "keys": inner}
+        recent = sorted(
+            names.items(), key=lambda item: str(item[1]["last_seen"] or ""), reverse=True
+        )[:UNRECOGNISED_KEPT]
+        document = {"read_at": _iso(read_at), **windows} if windows else dict(previous)
+        document.pop("unrecognised", None)
+        if recent:
+            document["unrecognised"] = dict(recent)
+        _replace_json(path, document)
 
 
 def read_limits(
@@ -349,10 +449,11 @@ def record(raw: str, environ: Mapping[str, str] | None = None) -> str:
             save_cache(
                 cache_path(environ), session_id, cache[1] if cache else None, now, weekly
             )
-    if not windows:
+    unrecognised = unrecognised_from(document)
+    if not windows and not unrecognised:
         return ""
     try:
-        save_limits(limits_path(environ), windows, now)
+        save_limits(limits_path(environ), windows, now, unrecognised)
     except Exception:  # noqa: BLE001 - a status line never fails visibly (KYO-714)
         return ""
     return status_row(windows)
@@ -458,15 +559,29 @@ def _payload(action: str, path: Path, change: str, preview: bool, after: dict) -
     }
 
 
+def _print_unrecognised(ctx: Context) -> Output:
+    """``kyo statusline --print``: the unrecognised rate-limit names saved so far (KYO-1010)."""
+    names = read_unrecognised(ctx.environ)
+    if not names:
+        lines = [f"{limits_path(ctx.environ)}: no unrecognised rate_limits keys saved"]
+    else:
+        lines = [f"{limits_path(ctx.environ)}: unrecognised rate_limits keys"]
+        for name, entry in sorted(names.items()):
+            inside = ", ".join(entry["keys"]) if entry["keys"] else "none"
+            seen = entry["last_seen"] or "unknown"
+            lines.append(f"  {name}: last seen {seen}; keys inside: {inside}")
+    return Output(
+        lines,
+        {"ok": True, "command": "statusline", "action": "print", "unrecognised": names},
+    )
+
+
 def cmd_statusline(ctx: Context, args: Namespace) -> Output:
     """``kyo statusline`` (stdin from Claude Code), or ``--install``/``--uninstall``."""
     if args.install or args.uninstall:
         return _manage(ctx, args)
     if args.print:
-        raise KyoseiError(
-            "kyo statusline --print previews a settings change; run it with --install or "
-            "--uninstall (`kyo statusline --install --print`)"
-        )
+        return _print_unrecognised(ctx)
     try:
         raw = "" if sys.stdin is None or sys.stdin.closed else sys.stdin.read()
     except Exception:  # noqa: BLE001 - a status line never fails visibly (KYO-714)

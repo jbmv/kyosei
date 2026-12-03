@@ -226,12 +226,14 @@ def test_print_shows_the_change_and_writes_nothing(action: str) -> None:
     assert path.read_text(encoding="utf-8") == text
 
 
-def test_print_without_install_names_the_form_that_works() -> None:
-    refused = invoke(["statusline", "--print"])
-    assert refused.code != 0 and "`kyo statusline --install --print`" in refused.err
-    cleared = invoke(["statusline", "--install", "--print"])
-    assert cleared.code == 0, cleared
-    assert not settings_file().exists()
+def test_print_alone_lists_saved_names_and_says_when_there_are_none() -> None:
+    empty = invoke(["statusline", "--print"])
+    assert empty.code == 0 and "no unrecognised" in empty.out
+    statusline(WITH_NEW)
+    listed = invoke(["statusline", "--print"])
+    assert listed.code == 0, listed
+    assert "opus_weekly" in listed.out and "used_percentage" in listed.out
+    assert "no unrecognised" not in listed.out
 
 
 @pytest.mark.parametrize("text", ["{not json", "[1]"])
@@ -431,3 +433,70 @@ def test_a_weekly_figure_without_a_cache_is_kept_for_its_session(store_home: Pat
     payload = {"session_id": "s2", "rate_limits": DOCUMENTED["rate_limits"]}
     assert statusline(payload).code == 0
     assert saved_sessions(store_home)["s2"]["weekly_at_start"]["used_percentage"] == 41.2
+
+
+# ------------------------------------------- KYO-1010: unrecognised rate_limits keys
+
+WITH_NEW = {
+    **DOCUMENTED,
+    "rate_limits": {
+        **DOCUMENTED["rate_limits"],
+        "opus_weekly": {"used_percentage": 77.7, "resets_at": RESETS, "secret": "SENTINEL-VALUE"},
+        "scalar_thing": 91234,
+        "listed": [{"model": "SENTINEL-LIST", "pct": 3}, {"other": 1}],
+    },
+}
+
+
+def saved(store_home: Path) -> dict:
+    return json.loads(limits_file(store_home).read_text(encoding="utf-8"))
+
+
+def test_unrecognised_names_are_saved_with_inner_names_and_no_value(store_home: Path) -> None:
+    run = statusline(WITH_NEW)
+    assert run.code == 0 and run.out == "5-hour 24% · weekly 41%\n"
+    text = limits_file(store_home).read_text(encoding="utf-8")
+    document = json.loads(text)
+    names = document["unrecognised"]
+    assert set(names) == {"opus_weekly", "scalar_thing", "listed"}
+    assert names["opus_weekly"]["keys"] == ["used_percentage", "resets_at", "secret"]
+    assert names["listed"]["keys"] == ["model", "pct", "other"]
+    assert names["scalar_thing"]["keys"] == []
+    assert names["opus_weekly"]["last_seen"].endswith("Z")
+    for value in ("SENTINEL-VALUE", "SENTINEL-LIST", "77.7", "91234"):
+        assert value not in text
+    assert cmd_statusline.read_limits()["five_hour"]["used_percentage"] == 23.5
+
+
+def test_names_survive_a_later_reply_without_them_and_input_without_limits(
+    store_home: Path,
+) -> None:
+    statusline(WITH_NEW)
+    statusline(DOCUMENTED)
+    assert set(saved(store_home)["unrecognised"]) == {"opus_weekly", "scalar_thing", "listed"}
+    statusline({"session_id": "x"})
+    assert set(saved(store_home)["unrecognised"]) == {"opus_weekly", "scalar_thing", "listed"}
+
+
+def test_names_alone_keep_the_saved_windows(store_home: Path) -> None:
+    statusline(DOCUMENTED)
+    before = saved(store_home)
+    run = statusline({"rate_limits": {"brand_new": {"x": 1}}})
+    assert run.code == 0 and run.out == ""
+    after = saved(store_home)
+    assert after["five_hour"] == before["five_hour"] and after["read_at"] == before["read_at"]
+    assert "brand_new" in after["unrecognised"]
+
+
+def test_the_names_kept_are_capped(store_home: Path) -> None:
+    many = {f"k{i}": {f"i{j}": 1 for j in range(50)} for i in range(200)}
+    statusline({"rate_limits": many})
+    names = saved(store_home)["unrecognised"]
+    assert len(names) == cmd_statusline.UNRECOGNISED_KEPT
+    assert all(len(e["keys"]) <= cmd_statusline.INNER_KEYS_KEPT for e in names.values())
+
+
+def test_plain_form_exits_zero_on_odd_rate_limits(store_home: Path) -> None:
+    for payload in ({"rate_limits": []}, {"rate_limits": {"a": None, "b": [1, "x"]}}):
+        run = statusline(payload)
+        assert run.code == 0 and run.out == ""

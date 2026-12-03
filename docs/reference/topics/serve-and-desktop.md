@@ -510,6 +510,14 @@ figure describes a window that has ended. Either window can be absent on its own
 `limits` is `null` when there is no file or no window left, which is the case for an account
 without a subscription. The file is read each time the facts are built.
 
+A key of the status line input's `rate_limits` that `kyo statusline` does not read is
+recorded by name (KYO-1010). The limits file keeps an `unrecognised` object whose members are
+those names, each with `last_seen`, an ISO time, and `keys`, the names of the keys one level
+inside the value when it is an object or a list of objects. No value is saved. Names persist
+across replies that do not carry them, and the 40 most recently seen are kept.
+`kyo statusline --print` lists them, and says so when there are none. The facts' `limits`
+does not carry them.
+
 `weekly_at_start` is the weekly window's figure that `kyo statusline` first read for this
 session (KYO-717), kept in the session's entry of `$KYOSEI_HOME/prompt-cache.json` and carried
 unchanged through every later write of it. A client measures the session's own use as the

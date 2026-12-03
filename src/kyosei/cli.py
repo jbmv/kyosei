@@ -2663,7 +2663,8 @@ def build_parser() -> KyoseiParser:
     p_statusline.add_argument(
         "--print",
         action="store_true",
-        help="with --install or --uninstall: show the change and write nothing",
+        help="with --install or --uninstall: show the change and write nothing; alone: list "
+        "the unrecognised rate_limits key names saved so far (KYO-1010)",
     )
 
     p_onboard = sub.add_parser(
