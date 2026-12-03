@@ -1599,6 +1599,34 @@ function arrange(): void {
   endTurn(screenState !== "working");
 }
 
+/**
+ * A change of screen state alters only what closes the turn still last: its stamp and its files
+ * card (KYO-1001). Those two are taken from after the last object of the session and laid again
+ * by the rule `arrange` applies to its final turn; every earlier head, stamp and card stays.
+ */
+function arrangeLastTurn(): void {
+  const generated = (node: Element) => node.matches(".group-head, .files, .stamp");
+  let last = chat.lastElementChild as HTMLElement | null;
+  while (last && generated(last)) {
+    const before = last.previousElementSibling as HTMLElement | null;
+    if (last.matches(".files, .stamp")) last.remove();
+    last = before;
+  }
+  if (!last) return;
+  const edits: ToolCall[] = [];
+  for (let node: Element | null = last; node; node = node.previousElementSibling) {
+    if (generated(node)) continue;
+    if (node.classList.contains("turn") || node.classList.contains("delivery")) break;
+    if (node.classList.contains("tool")) {
+      const call = callOf(node as HTMLElement);
+      if (call && changeOf(call)) edits.unshift(call);
+    }
+  }
+  if (screenState === "working") return;
+  if (!last.classList.contains("turn")) addStamp(last);
+  if (edits.length) addFilesCard(last, edits);
+}
+
 // ------------------------------------------------------------- the menu and the side panel
 
 const subagents = new Map<string, Subagent>();
@@ -2750,7 +2778,7 @@ const kyo = {
     screenState = state;
     screenAgent = frame.screen?.agent ?? "";
     background = frame.screen?.background ?? null;
-    if (changed) keepingPlace(arrange);
+    if (changed) keepingPlace(arrangeLastTurn);
     document.getElementById("interrupt")!.hidden = state !== "working" || sessionEnded;
     if (held) showHeld(held);
     drawWorking();
