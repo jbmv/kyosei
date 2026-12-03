@@ -63,6 +63,12 @@ from .errors import KyoseiError
 #: The file's name under ``$KYOSEI_HOME``.
 LIMITS_FILE = "usage-limits.json"
 
+#: KYO-1012: a file another program writes, holding per-model weekly windows. Kyosei only reads it.
+MODEL_WINDOWS_FILE = "usage-models.json"
+
+#: KYO-1012: a file whose ``read_at`` is older than this gives no window.
+MODEL_WINDOWS_MAX_AGE_SECONDS = 24 * 60 * 60
+
 #: KYO-715: the prompt cache's file under ``$KYOSEI_HOME``, one entry per session.
 CACHE_FILE = "prompt-cache.json"
 
@@ -267,6 +273,73 @@ def read_limits(
     return shown
 
 
+def model_windows_path(environ: Mapping[str, str] | None = None) -> Path:
+    return store_home(dict(environ) if environ is not None else None) / MODEL_WINDOWS_FILE
+
+
+def _epoch(value: object) -> float | None:
+    """An ISO time as epoch seconds, or None when it is not a readable time."""
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.timestamp()
+
+
+def read_model_windows(
+    environ: Mapping[str, str] | None = None, now: datetime | None = None
+) -> list[dict] | None:
+    """The well-formed per-model windows of ``usage-models.json``, or None (KYO-1012).
+
+    The file is written by a program that is no part of Kyosei and may be met partly written,
+    so anything that does not parse, or holds no well-formed window, gives None. A window is
+    ``{"kind": "weekly_scoped", "model": str, "used_percentage": 0..100, "resets_at": epoch
+    seconds or null}``; it is stated here with ``resets_at`` as an ISO time or None. A window
+    whose ``resets_at`` has passed is left out, and so is every window of a file whose
+    ``read_at`` is missing, unreadable or more than a day before ``now``, so that a writer that
+    stopped does not leave a stale figure shown. Read from disk on every call.
+    """
+    try:
+        document = json.loads(model_windows_path(environ).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(document, dict) or not isinstance(document.get("windows"), list):
+        return None
+    moment = (now or _now()).timestamp()
+    read_at = _epoch(document.get("read_at"))
+    if read_at is None or moment - read_at > MODEL_WINDOWS_MAX_AGE_SECONDS:
+        return None
+    shown: list[dict] = []
+    for window in document["windows"]:
+        if not isinstance(window, dict) or window.get("kind") != "weekly_scoped":
+            continue
+        model = window.get("model")
+        used = _number(window.get("used_percentage"))
+        if not isinstance(model, str) or not model.strip() or used is None:
+            continue
+        if not 0 <= used <= 100:
+            continue
+        raw = window.get("resets_at")
+        resets = _number(raw)
+        if raw is not None and resets is None:
+            continue
+        if resets is not None and resets <= moment:
+            continue
+        shown.append(
+            {
+                "kind": "weekly_scoped",
+                "model": model,
+                "used_percentage": used,
+                "resets_at": None if resets is None else _iso(datetime.fromtimestamp(resets, UTC)),
+            }
+        )
+    return shown or None
+
+
 # ------------------------------------------------------- the prompt cache (KYO-715)
 
 
@@ -340,18 +413,36 @@ def _weekly_figure(value: object) -> dict | None:
     return {"used_percentage": used, "resets_at": int(resets)}
 
 
+def _model_figure(value: object) -> dict | None:
+    """A saved first per-model figure when it is well formed, else None (KYO-1012)."""
+    if not isinstance(value, dict):
+        return None
+    used = _number(value.get("used_percentage"))
+    if used is None:
+        return None
+    raw = value.get("resets_at")
+    resets = _number(raw)
+    if raw is not None and resets is None:
+        return None
+    return {"used_percentage": used, "resets_at": None if resets is None else int(resets)}
+
+
 def save_cache(
     path: Path,
     session_id: str,
     cache: Mapping | None,
     read_at: datetime,
     weekly: Mapping | None = None,
+    model_windows: list | None = None,
 ) -> None:
     """Save one session's entry, keeping the most recently read entries only.
 
     ``weekly`` is the weekly window read with this write. The first one saved for the
     session is kept as ``weekly_at_start`` and carried unchanged through every later write
     of the entry (KYO-717), and so are the cache fields when a write carries none.
+    ``model_windows`` are the per-model windows read with this write (KYO-1012): the first
+    figure saved for each model name is kept as ``model_windows_at_start[<name>]`` by the same
+    rule, ``resets_at`` there being epoch seconds or null.
     """
     with _locked(path):
         sessions = _saved_sessions(path)
@@ -362,6 +453,24 @@ def save_cache(
         entry.pop("weekly_at_start", None)
         if first is not None:
             entry["weekly_at_start"] = first
+        started = {
+            name: figure
+            for name, value in (entry.get("model_windows_at_start") or {}).items()
+            if isinstance(name, str) and (figure := _model_figure(value)) is not None
+        } if isinstance(entry.get("model_windows_at_start"), dict) else {}
+        for window in model_windows or []:
+            started.setdefault(
+                window["model"],
+                {
+                    "used_percentage": window["used_percentage"],
+                    "resets_at": None
+                    if window["resets_at"] is None
+                    else int(_epoch(window["resets_at"])),
+                },
+            )
+        entry.pop("model_windows_at_start", None)
+        if started:
+            entry["model_windows_at_start"] = started
         entry["read_at"] = _iso(read_at)
         sessions[session_id] = entry
         recent = sorted(
@@ -387,6 +496,31 @@ def read_weekly_at_start(
         "used_percentage": figure["used_percentage"],
         "resets_at": _iso(datetime.fromtimestamp(figure["resets_at"], UTC)),
     }
+
+
+def read_model_windows_at_start(
+    session_id: str, environ: Mapping[str, str] | None = None
+) -> dict | None:
+    """The per-model figures first read for the session, by model name, or None (KYO-1012).
+
+    Each is ``{"used_percentage", "resets_at"}`` with ``resets_at`` an ISO time or None, as
+    the facts' ``model_windows`` state it, so a window's reset compares with its own earlier
+    figure only.
+    """
+    entry = _saved_sessions(cache_path(environ)).get(session_id)
+    saved = None if entry is None else entry.get("model_windows_at_start")
+    if not isinstance(saved, dict):
+        return None
+    found = {}
+    for name, value in saved.items():
+        figure = _model_figure(value)
+        if figure is not None:
+            resets = figure["resets_at"]
+            found[name] = {
+                "used_percentage": figure["used_percentage"],
+                "resets_at": None if resets is None else _iso(datetime.fromtimestamp(resets, UTC)),
+            }
+    return found or None
 
 
 def read_cache(session_id: str, environ: Mapping[str, str] | None = None) -> dict | None:
@@ -444,10 +578,19 @@ def record(raw: str, environ: Mapping[str, str] | None = None) -> str:
     session_id = cache[0] if cache is not None else (
         document.get("session_id") if isinstance(document, dict) else None
     )
-    if isinstance(session_id, str) and session_id and (cache is not None or weekly):
+    models = None
+    if isinstance(session_id, str) and session_id:
+        with contextlib.suppress(Exception):  # the file is another program's (KYO-1012)
+            models = read_model_windows(environ, now)
+    if isinstance(session_id, str) and session_id and (cache is not None or weekly or models):
         with contextlib.suppress(Exception):  # a status line never fails visibly (KYO-714)
             save_cache(
-                cache_path(environ), session_id, cache[1] if cache else None, now, weekly
+                cache_path(environ),
+                session_id,
+                cache[1] if cache else None,
+                now,
+                weekly,
+                models,
             )
     unrecognised = unrecognised_from(document)
     if not windows and not unrecognised:

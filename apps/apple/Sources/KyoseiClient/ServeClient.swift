@@ -217,6 +217,70 @@ public struct SessionFacts: Decodable, Equatable, Sendable {
     public let limits: Limits?
     /// The weekly figure first read for this session (KYO-717).
     public let weekly_at_start: Limits.Window?
+    /// Per-model weekly windows from `usage-models.json`, a file another program writes
+    /// (KYO-1012). Absent from an older server's facts, which decode as nil.
+    public let model_windows: [ModelWindow]?
+    /// The first figure saved for this session of each model's window, by model name.
+    public let model_windows_at_start: [String: ModelWindow.Figure]?
+
+    public struct ModelWindow: Decodable, Equatable, Sendable {
+        public struct Figure: Decodable, Equatable, Sendable {
+            public let used_percentage: Double
+            public let resets_at: String?
+        }
+
+        public let model: String
+        public let used_percentage: Double
+        public let resets_at: String?
+    }
+
+    /// The per-model window to show: the one whose model name the session's model name
+    /// contains (ignoring case), or the file's only window when none matches (KYO-1012).
+    public var shownModelWindow: ModelWindow? {
+        guard let windows = model_windows, !windows.isEmpty else { return nil }
+        if let model = model?.lowercased(),
+            let match = windows.first(where: { model.contains($0.model.lowercased()) })
+        {
+            return match
+        }
+        return windows.count == 1 ? windows[0] : nil
+    }
+
+    /// Whole points of the shown model window used since this session's first figure of it,
+    /// or nil when unknown, when the window has reset since, or when they round to zero.
+    /// The file's `resets_at` varies by a second between reads of one window, so two
+    /// figures are the same window when their reset times differ by less than a minute.
+    public var modelPointsUsedThisSession: Int? {
+        guard let now = shownModelWindow, let start = model_windows_at_start?[now.model],
+            Self.sameWindow(now.resets_at, start.resets_at)
+        else { return nil }
+        let points = Int((now.used_percentage - start.used_percentage).rounded())
+        return points > 0 ? points : nil
+    }
+
+    static func sameWindow(_ a: String?, _ b: String?) -> Bool {
+        guard let a, let b else { return a == nil && b == nil }
+        func parse(_ text: String) -> Date? {
+            let stamps = ISO8601DateFormatter()
+            stamps.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            return stamps.date(from: text) ?? ISO8601DateFormatter().date(from: text)
+        }
+        guard let first = parse(a), let second = parse(b) else { return false }
+        return abs(first.timeIntervalSince(second)) < 60
+    }
+
+    /// The weekly label's text: `Weekly: 56% (62%) ↓6 (4)`, the parenthesised figures being
+    /// the shown model window's and left out when there is none (KYO-1012).
+    public func weeklyLabelText(name: String, window: Limits.Window) -> String {
+        var text = "\(name): \(Int(window.used_percentage.rounded()))%"
+        let model = shownModelWindow
+        if let model { text += " (\(Int(model.used_percentage.rounded()))%)" }
+        if let points = weeklyUsedThisSession {
+            text += " ↓\(points)"
+            if let modelPoints = modelPointsUsedThisSession { text += " (\(modelPoints))" }
+        }
+        return text
+    }
 
     /// Whole points of the weekly window used since this session's first figure, or nil
     /// when that is unknown, the window has reset since, or the difference rounds to zero.
