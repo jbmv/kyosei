@@ -597,15 +597,69 @@ def test_a_post_without_json_is_refused_and_json_clears_that(
 _TIMED = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z kyo serve: ")
 
 
-def test_a_request_is_logged_with_the_time_it_was_served(served: Client) -> None:
-    assert served.get("/v1/version")[0] == 200
-    written = served.server.log_stream.stream
+def _logged(client: Client, needle: str) -> list[str]:
+    written = client.server.log_stream.stream
     deadline = time.monotonic() + 5
-    while "/v1/version" not in written.getvalue() and time.monotonic() < deadline:
+    while needle not in written.getvalue() and time.monotonic() < deadline:
         time.sleep(0.01)
-    lines = written.getvalue().splitlines()
+    return written.getvalue().splitlines()
+
+
+def test_a_request_is_logged_with_the_time_it_was_served(served: Client) -> None:
+    # A refused read is logged (KYO-1004); a read that succeeded is not.
+    assert served.get("/v1/nothing-here")[0] == 404
+    lines = _logged(served, "/v1/nothing-here")
     assert lines and all(_TIMED.match(line) for line in lines), lines
-    assert any('"GET /v1/version' in line for line in lines)
+    assert any('"GET /v1/nothing-here' in line and " 404 " in line for line in lines)
+
+
+def test_a_read_that_succeeded_is_not_logged(served: Client) -> None:
+    # KYO-1004: the polled read routes wrote a line each and grew the log to 925 MB.
+    assert served.get("/v1/version")[0] == 200
+    assert served.get("/v1/projects")[0] == 200
+    assert served.get("/v1/nothing-here")[0] == 404  # the marker: logged, so the reads are done
+    lines = _logged(served, "/v1/nothing-here")
+    assert not any("/v1/version" in line or "/v1/projects" in line for line in lines), lines
+    assert any("/v1/nothing-here" in line for line in lines)
+
+
+class _Handler:
+    """Just enough of a request for :meth:`serve.ServeHandler.log_request`."""
+
+    def __init__(self, method: str, path: str) -> None:
+        self.command = method
+        self.path = path
+        self.requestline = f"{method} {path} HTTP/1.1"
+        self.lines: list[str] = []
+
+    def log_message(self, format: str, *args) -> None:  # noqa: A002
+        self.lines.append(format % args)
+
+
+@pytest.mark.parametrize("method", ["POST", "PUT", "DELETE", "PATCH"])
+@pytest.mark.parametrize("status", [200, 201, 204, 302])
+def test_a_request_that_changes_something_is_logged_when_it_succeeds(
+    method: str, status: int
+) -> None:
+    handler = _Handler(method, "/v1/projects/p/anything")
+    serve.ServeHandler.log_request(handler, status, 12)
+    assert handler.lines == [f'"{method} /v1/projects/p/anything HTTP/1.1" {status} 12']
+
+
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
+@pytest.mark.parametrize("status", [400, 404, 409, 500])
+def test_a_read_that_failed_is_logged(method: str, status: int) -> None:
+    handler = _Handler(method, "/v1/projects/p/sessions")
+    serve.ServeHandler.log_request(handler, status, "-")
+    assert len(handler.lines) == 1 and f" {status} " in handler.lines[0]
+
+
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
+@pytest.mark.parametrize("status", [200, 206, 304])
+def test_a_read_that_succeeded_has_no_line(method: str, status: int) -> None:
+    handler = _Handler(method, "/v1/projects/p/sessions")
+    serve.ServeHandler.log_request(handler, status, 100)
+    assert handler.lines == []
 
 
 def test_a_line_written_by_any_module_is_dated_and_a_traceback_stands_under_it() -> None:

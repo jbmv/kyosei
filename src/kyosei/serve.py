@@ -772,6 +772,10 @@ class UsageError(Exception):
 # ------------------------------------------------------------------- handler
 
 
+#: The methods that change nothing; a successful one has no line in the log (KYO-1004).
+_UNLOGGED_METHODS = frozenset({"GET", "HEAD"})
+
+
 class ServeHandler(BaseHTTPRequestHandler):
     server: KyoServer
     server_version = "kyo-serve"
@@ -781,7 +785,15 @@ class ServeHandler(BaseHTTPRequestHandler):
 
         What a person looks for in their transcripts is their own words, and the phrase is
         in the query string, so the log is given the route alone.
+
+        A read that succeeded is not logged (KYO-1004): clients poll the session list and
+        the other read routes, and one line for each made a log of 925 MB. A request that
+        changes something (any method but GET and HEAD) and any request answered with a
+        status of 400 or more is logged, with its time.
         """
+        status = getattr(code, "value", code)
+        if self.command in _UNLOGGED_METHODS and isinstance(status, int) and status < 400:
+            return
         line = self.requestline
         path, mark, _query = self.path.partition("?")
         if mark and path.rstrip("/").endswith(f"/{SEARCH_ROUTE}"):
