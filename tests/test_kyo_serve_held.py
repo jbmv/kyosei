@@ -17,6 +17,7 @@ import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -447,6 +448,142 @@ def test_a_pane_is_read_no_more_than_the_poll_allows(bed: Bed, on: str) -> None:
     time.sleep(0.5)
     # One look reads the pane once; a tick on every 0.1 s is at most six in half a second.
     assert 1 <= bed.pane_reads() <= 7
+
+
+# ------------------------------------------- KYO-1000: looks made before the hold count as the first
+
+
+POLL = 60.0  # long enough that the watcher's second look never comes within a test
+
+
+@pytest.fixture
+def frozen(bed: Bed, monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """The held messages' clock, moved by the test, with the watcher's poll at a minute."""
+    bed.server.held_poll_seconds = POLL
+    now = [1000.0]
+    monkeypatch.setattr(bed.server.held_messages, "_now", lambda: now[0])
+    return now
+
+
+def sampled_at(bed: Bed, moment: float) -> None:
+    """Wait for the sampler to record a look at the clock's ``moment``."""
+    wait_until(lambda: bed.server.held_messages._last_look.get(OLD) == moment)
+
+
+def test_a_screen_the_sampler_saw_idle_for_a_poll_takes_the_prompt_on_the_first_look(
+    bed: Bed, on: str, stream, frozen: list[float]
+) -> None:
+    """c1: the sampler's looks before the hold stand for the first of the two."""
+    bed.show(IDLE)
+    stream()
+    wait_until(lambda: bed.server.held_messages._idle_since.get(OLD) == 1000.0)
+    frozen[0] += POLL
+    sampled_at(bed, frozen[0])
+
+    hold(bed, on)
+
+    # The watcher's next look is a minute away, so only its first can have delivered it.
+    wait_until(lambda: held_now(bed, on) is None)
+    assert keys_sent(bed)
+
+
+def test_a_screen_seen_idle_for_less_than_a_poll_before_the_hold_waits_for_a_second_look(
+    bed: Bed, on: str, stream, frozen: list[float]
+) -> None:
+    """c2: a run of idle looks shorter than a poll is not the first look."""
+    bed.show(IDLE)
+    stream()
+    wait_until(lambda: bed.server.held_messages._idle_since.get(OLD) == 1000.0)
+    frozen[0] += POLL - 1
+    sampled_at(bed, frozen[0])
+
+    hold(bed, on)
+
+    wait_until(lambda: OLD in bed.server.held_messages._idle_once)
+    assert keys_sent(bed) == [] and held_now(bed, on) is not None
+    bed.server.held_messages.attend(OLD)
+    assert keys_sent(bed) and held_now(bed, on) is None
+
+
+def test_a_prompt_held_during_a_turn_is_not_typed_on_the_first_idle_look_after_it(
+    bed: Bed, on: str, stream, frozen: list[float], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """c3: idle looks that began after the hold, however long they run, are not the first."""
+    held_messages = bed.server.held_messages
+    # The watcher's looks are made here, so that its first cannot fall after the screen changes.
+    monkeypatch.setattr(held_messages, "_ensure_watching", lambda: None)
+    stream()  # the screen is working (the module's fixture)
+    sampled_at(bed, frozen[0])
+    hold(bed, on)
+    held_messages.attend(OLD)
+    assert keys_sent(bed) == [] and OLD not in held_messages._idle_once
+
+    bed.show(IDLE)
+    frozen[0] += 1
+    wait_until(lambda: held_messages._idle_since.get(OLD) == frozen[0])
+    frozen[0] += POLL + 30  # the run has lasted more than a poll, and its last look is fresh
+    sampled_at(bed, frozen[0])
+
+    held_messages.attend(OLD)  # the first idle look since the hold
+    assert keys_sent(bed) == [] and OLD in held_messages._idle_once
+    held_messages.attend(OLD)
+    assert keys_sent(bed) and held_now(bed, on) is None
+
+
+def _screen(state: str, typed: str = "") -> SimpleNamespace:
+    return SimpleNamespace(state=state, input_text=typed)
+
+
+#: Looks as (seconds after the first, screen), then the second the message is held at.
+_RUNS = {
+    "a run of a poll counts": ([(0, _screen("idle")), (POLL, _screen("idle"))], POLL, True),
+    "a working look ends the run": (
+        [(0, _screen("idle")), (30, _screen("working")), (40, _screen("idle"))],
+        POLL + 10,
+        False,
+    ),
+    "text in the box ends the run": (
+        [(0, _screen("idle")), (30, _screen("idle", "draft")), (40, _screen("idle"))],
+        POLL + 10,
+        False,
+    ),
+    "a look with no pane ends the run": (
+        [(0, _screen("idle")), (30, None), (40, _screen("idle"))],
+        POLL + 10,
+        False,
+    ),
+    "a gap of more than two polls starts a new run": (
+        [(0, _screen("idle")), (2 * POLL + 1, _screen("idle"))],
+        2 * POLL + 30,
+        False,
+    ),
+    "a run whose last look is more than two polls old is not trusted": (
+        [(0, _screen("idle")), (POLL, _screen("idle"))],
+        3 * POLL + 1,
+        False,
+    ),
+}
+
+
+@pytest.mark.parametrize("name", list(_RUNS))
+def test_which_looks_before_the_hold_make_a_run(
+    bed: Bed, on: str, monkeypatch: pytest.MonkeyPatch, frozen: list[float], name: str
+) -> None:
+    looks_made, held_after, typed = _RUNS[name]
+    held_messages = bed.server.held_messages
+    monkeypatch.setattr(held_messages, "_ensure_watching", lambda: None)
+    start = frozen[0]
+    for after, screen in looks_made:
+        frozen[0] = start + after
+        held_messages.saw(OLD, screen)
+    frozen[0] = start + held_after
+    bed.show(IDLE)
+    hold(bed, on)
+
+    held_messages.attend(OLD)
+
+    assert bool(keys_sent(bed)) is typed
+    assert (held_now(bed, on) is None) is typed
 
 
 # ----------------------------------------------------------------- c4: what cannot be delivered

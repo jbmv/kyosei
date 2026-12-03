@@ -1197,6 +1197,18 @@ into the input box and not seen to be submitted, and `delivery-interrupted` for 
 server was delivering when it stopped. The Mac app's composer states such a message as not
 delivered, and states what a waiting message waits on.
 
+**The first of the two looks (KYO-1000).** Looks made before the message was held can stand for
+the first look. The server records each look at a session's screen, by the sampler of a
+client's session stream (see "Reading sessions: the session routes") and by the held-message watcher, and keeps
+in memory when the current run of idle looks began: a look that finds the screen working, a
+prompt, a dialog, text in the input box or no pane ends the run, and so does a gap of more than
+two polls between looks. When the run began at least one poll before the message was held,
+and its last look is no more than two polls old, the watcher's first look delivers the message
+if it too finds the screen idle; the screen is still read once more before the keys. A run that
+began at or after the hold does not count, so a message held during a turn, or for a session
+no client was following, is delivered on the second of two looks as before. A server that
+restarts forgets the runs, and a message it finds held waits for two looks.
+
 `DELETE` returns `id`, `automatic`, `segments` with their text, `notes` and `prompt`, and the
 message is not delivered. It waits for any delivery already in flight, so it either returns the text or is
 refused with 404 `not-held`, never both; `not-held` also answers a message already delivered
