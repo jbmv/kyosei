@@ -2195,7 +2195,9 @@ final class SessionFeed {
                 try Task.checkCancellation()
                 current = row.session_id
                 currentLive = row.live
-                send("clear", "null")
+                // KYO-998: the page is told the session before its turns, so that a path in
+                // a reply is placed against this session's scratchpad from the first draw.
+                send("clear", quoted(row.session_id))
                 send("apply", String(decoding: turns, as: UTF8.self))
                 if terminalOpen, terminalSession != row.session_id { openTerminal() }
                 takeFacts(from: turns)

@@ -53,6 +53,22 @@ test("a path in the chat is asked with the session the chat follows", async (t) 
   assert.equal(link, "S1");
 });
 
+test("the session named with clear places a path drawn before the menu arrives", async (t) => {
+  if (!page) return t.skip("no Chrome on this machine");
+  await page.reload();
+  // The app's own order on turning to a session: clear, the turns, and only then the menu.
+  await page.run(`(() => {
+    window.kyo.project({ project: "p", scope: "server/p" });
+    window.kyo.clear("S1");
+    window.kyo.apply({ reset: true,
+      replies: [{ message_id: "msg_1", uuid: "x-1", at: "2026-01-01T00:00:01Z", text: "Saved \`${SHOT}\` for you." }] });
+  })()`);
+  await wait(100);
+  const asked = await page.run<{ given: string; session: string | null }[]>(
+    `window.posted.filter((p) => p.body.want === "resolve").map((p) => ({ given: p.body.given, session: p.body.session }))`);
+  assert.deepEqual(asked, [{ given: SHOT, session: "S1" }]);
+});
+
 test("a path in the History reader is asked with the session read, not the followed one", async (t) => {
   if (!page) return t.skip("no Chrome on this machine");
   await start(page);

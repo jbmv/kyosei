@@ -1995,7 +1995,9 @@ function drawCommandOutput(output: CommandOutput): HTMLElement {
 }
 
 const kyo = {
-  clear(): void {
+  clear(session: string | null = null): void {
+    // KYO-998: the app names the session whose turns follow, before the menu does.
+    if (session) followFilesSession(session);
     endAnchorMode();
     turnsLoaded = false;
     dropSentPreview();
