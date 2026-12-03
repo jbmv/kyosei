@@ -21,7 +21,9 @@ before that time and that renewing a token does not move it; only a new login do
   known, and :func:`judge` says :data:`UNKNOWN`.
 
 The answer describes the login of the configuration directory that ``claude`` finds in the
-environment it is given, which is shared by every session of that directory. It is read at
+environment it is given, which is shared by every session of that directory. It cannot see
+credentials a session holds only in its own environment, so an ended login is set aside for
+a session that has answered since (:func:`judge`, KYO-980). It is read at
 most once per :data:`CACHE_SECONDS` for each binary and directory.
 """
 
@@ -161,21 +163,39 @@ def _same_directory(stated: str | None, config_dir: Path) -> bool:
         return False
 
 
-def judge(status: AuthStatus | None, config_dir: Path, now: datetime) -> Judgement:
+def judge(
+    status: AuthStatus | None, config_dir: Path, now: datetime, answered_at: str | None = None
+) -> Judgement:
     """Whether the login of a session under ``config_dir`` has ended, stands, or is not known.
 
     Only what the module's docstring lists as an ended login is :data:`LOGGED_OUT`, so that a
     reading that could be wrong never stops a send (KYO-974.c5).
+
+    ``answered_at`` is when the model last wrote a reply in the session with no request
+    refused for its login recorded after it
+    (:attr:`~kyosei.harness.claude_code_transcript.SessionTranscript.latest_answer`), as the
+    transcript records the time. ``claude auth status`` sees only the login stored in the
+    configuration directory; a session can hold credentials of its own in its environment,
+    such as an API key set in its pane, and answer while that command reports no login
+    (KYO-980). So a session that has answered is not :data:`LOGGED_OUT` for ``loggedIn:
+    false``, nor for a ``loginExpiresAt`` that has passed if it answered after that time.
+    A session that has really lost its login records a refused request at its next send, which
+    clears ``answered_at``, so the reading returns after one refused send.
     """
     if status is None or not _same_directory(status.config_directory, config_dir):
         return Judgement(UNKNOWN)
     if status.api_provider != "firstParty":
         return Judgement(UNKNOWN)
     if status.logged_in is False:
+        if answered_at is not None:
+            return Judgement(UNKNOWN)
         return Judgement(LOGGED_OUT, NOT_LOGGED_IN)
     if status.logged_in is not True or status.login_expires_at is None:
         return Judgement(UNKNOWN)
     if status.login_expires_at <= now:
+        answered = _moment(answered_at)
+        if answered is not None and answered > status.login_expires_at:
+            return Judgement(UNKNOWN)
         return Judgement(LOGGED_OUT, SIGN_IN_ENDED)
     if status.login_expires_at - FINAL_SPAN > now:
         return Judgement(LOGGED_IN)

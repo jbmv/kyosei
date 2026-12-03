@@ -327,8 +327,11 @@ class LiveSession:
 
         1. ``claude auth status`` for the session's configuration directory
            (:mod:`kyosei.harness.claude_code_auth`). A login it reports ended is logged out,
-           with ``source: "auth-status"``; one it reports standing is logged in, whatever the
-           transcript says, since a refusal recorded before a new login is out of date.
+           with ``source: "auth-status"``, unless the session has answered since: a reply the
+           model wrote with no refused request after it, and after ``loginExpiresAt`` for a
+           login whose time is up (KYO-980). That command cannot see credentials the session
+           holds only in its own environment. One it reports standing is logged in, whatever
+           the transcript says, since a refusal recorded before a new login is out of date.
         2. Otherwise, the transcript's latest refused request with nothing after it that shows
            the login works (``source: "transcript"``), with Claude Code's own words.
 
@@ -336,7 +339,12 @@ class LiveSession:
         could be wrong never stops a send (KYO-974.c5).
         """
         moment = now or datetime.now(UTC)
-        verdict = auth.judge(auth.read_status(self.environ), self.config_dir, moment)
+        verdict = auth.judge(
+            auth.read_status(self.environ),
+            self.config_dir,
+            moment,
+            self.transcript.latest_answer,
+        )
         if verdict.state == auth.LOGGED_OUT:
             return {"source": "auth-status", "reason": verdict.reason, "at": None, "text": None}
         if verdict.state == auth.LOGGED_IN:

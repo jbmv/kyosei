@@ -458,8 +458,15 @@ the configuration directory the session's transcript is under: `loggedIn: false`
 is a login that stands, and `logged_out` is then `null` whatever the transcript holds, since a
 refusal recorded before a new login is out of date. Claude Code 2.1.329 says that a sign-in
 can end at any time in the three days before `loginExpiresAt`, so that span, a missing
-`claude`, another configuration directory or another provider settles nothing. The second
-reading is the transcript: a request refused for its login is recorded as a reply Claude Code
+`claude`, another configuration directory or another provider settles nothing. That command
+reports only the login stored in the configuration directory, and a session can hold
+credentials of its own in its environment, such as an API key set in its pane, which `kyo
+serve` cannot see (KYO-980). So an ended login is set aside for a session that is answering:
+one whose transcript holds a reply the model wrote with no refused request after it, written
+after `loginExpiresAt` when that time has passed. A `/login` does not restore a reply recorded
+before a refusal. A session that has really lost its login records a refused request at its
+next send, which removes that evidence, so the setting aside hides a real logout for at most
+one refused send. The second reading is the transcript: a request refused for its login is recorded as a reply Claude Code
 wrote itself, with `error: "authentication_failed"`, and until a reply the model wrote or a
 `/login` that printed `Login successful` follows it, `logged_out` is `{"source":
 "transcript", "reason": "refused", "at": <the refusal's time>, "text": <Claude Code's words,

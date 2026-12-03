@@ -325,11 +325,18 @@ def test_a_refusal_with_no_status_is_logged_out_in_claude_codes_words(tmp_path: 
 
 
 def test_an_ended_login_is_logged_out_before_any_request_fails(tmp_path: Path, monkeypatch) -> None:
+    """The session answered before its login's time was up, and has not been refused since.
+
+    A configuration with no login at all is set aside for a session that has answered
+    (KYO-980, ``tests/test_kyo980_env_credentials.py``); one whose time is up is not, unless
+    the session answered after that time.
+    """
     session = live(tmp_path, [prompt(1), reply(2)])
-    with_status(monkeypatch, tmp_path, document(NO_LOGIN_DOCUMENT, tmp_path / "config"))
-    assert session.logged_out(NOW) == {
+    with_status(monkeypatch, tmp_path, document(LOGGED_IN_DOCUMENT, tmp_path / "config"))
+    after = datetime(2026, 12, 17, 20, 18, 13, tzinfo=UTC)
+    assert session.logged_out(after) == {
         "source": "auth-status",
-        "reason": "not-logged-in",
+        "reason": "sign-in-ended",
         "at": None,
         "text": None,
     }
