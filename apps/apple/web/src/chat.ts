@@ -903,7 +903,209 @@ function drawQuestionState(element: HTMLElement, call: ToolCall): void {
 }
 
 function drawCall(call: ToolCall): HTMLElement {
+  if (call.name === SEND_USER_FILE) return drawSent(call);
   return call.name === "AskUserQuestion" ? drawQuestion(call) : drawToolCall(call);
+}
+
+// ---------------------------------------------- files an agent sends the person (KYO-993)
+
+/** The harness tool by which an agent sends the person files, named by path on the server's machine. */
+const SEND_USER_FILE = "SendUserFile";
+
+/**
+ * One sent file as `kyo serve` places it beside its call (KYO-993): the root and path the file
+ * routes serve it by, with the session for the scratch root, or `gone`, or `not-served` with
+ * the reason. The path on the server's machine is `given`, which this page never opens.
+ */
+interface SentFile {
+  given: string; name: string; media_type: string; image: boolean;
+  root: string | null; path: string | null; session: string | null;
+  state: "served" | "gone" | "not-served"; reason: string | null; detail: string | null;
+}
+interface SentCall { call_id: string; files: SentFile[] }
+interface Batch { sent_files?: SentCall[] }
+
+/** Each `SendUserFile` call's files as the server placed them, by the call's id. */
+const sentFiles = new Map<string, SentFile[]>();
+/** A served image as a data URL, or why there is none, by `sentKey`; kept once answered. */
+const sentData = new Map<string, { data: string } | { problem: string }>();
+/** The images asked for and not yet answered, by `sentKey`. */
+const sentAsked = new Set<string>();
+/** The file each drawn row shows, so that an answer can draw the row again. */
+const sentRows = new WeakMap<HTMLElement, SentFile>();
+/** The History reader's `SendUserFile` calls, drawn among its prompts and replies. */
+let readerSent: ToolCall[] = [];
+
+function sentKey(file: { root: string | null; path: string | null; session?: string | null }): string {
+  return `${file.root}|${file.session ?? ""}|${file.path}`;
+}
+
+/** The files a call names, as the server placed them, or by name alone from a server that did not. */
+function sentOf(call: ToolCall): SentFile[] {
+  const placed = sentFiles.get(call.call_id);
+  if (placed) return placed;
+  const named = Array.isArray(call.input?.files) ? call.input.files : [];
+  return named.filter((item): item is string => typeof item === "string" && !!item).map((given) => ({
+    given, name: given.split("/").pop() || given, media_type: "", image: false,
+    root: null, path: null, session: null, state: "not-served", reason: "unplaced", detail: null,
+  }));
+}
+
+/** What a file that is not drawn says of itself, by its state or the server's reason. */
+const SENT_WORDS: Record<string, string> = {
+  gone: "No longer on the server’s machine.",
+  "outside-every-root": "On the server’s machine, outside every folder kyo serve serves, so it is not shown here.",
+  "scratch-not-recorded": "On the server’s machine, outside every folder kyo serve serves. The session has not "
+    + "recorded its scratchpad directory with kyo sessions scratch, which would let kyo serve serve it.",
+  "not-shown": "On the server’s machine, in a folder kyo serve serves, where git does not show it, so it is not served.",
+  unplaced: "On the server’s machine. This server does not say whether it serves the file.",
+};
+
+function sentWords(file: SentFile): string {
+  const words = SENT_WORDS[file.state === "gone" ? "gone" : file.reason ?? ""];
+  return words ?? `On the server’s machine and not served: ${file.detail ?? "kyo serve gave no reason"}.`;
+}
+
+/**
+ * A `SendUserFile` call as a card in the conversation, not a row of a tool run: its caption,
+ * then each file, an image drawn as the image and any other file as a link by its name. A
+ * served file is fetched through the server's file routes, so a client on another machine shows
+ * it too; one the server does not serve is named, with a sentence saying why it is not shown.
+ */
+function drawSent(call: ToolCall): HTMLElement {
+  const element = document.createElement("section");
+  element.className = call.result?.is_error ? "sent-files failed" : "sent-files";
+  const caption = typeof call.input?.caption === "string" ? call.input.caption.trim() : "";
+  if (caption) {
+    const words = document.createElement("div");
+    words.className = "sent-caption";
+    words.textContent = caption;
+    element.append(words);
+  }
+  for (const file of sentOf(call)) element.append(drawSentFile(file));
+  if (call.result?.is_error) {
+    element.append(span("sent-note", `Not sent: ${call.result.text ?? "the tool reported an error"}`));
+  }
+  return element;
+}
+
+function drawSentFile(file: SentFile): HTMLElement {
+  const item = document.createElement("div");
+  item.className = "sent-file";
+  item.title = file.given;
+  sentRows.set(item, file);
+  if (file.state === "served" && file.root && file.path) {
+    item.dataset.sent = sentKey(file);
+    if (file.image) {
+      drawSentImage(item, file);
+    } else {
+      const link = document.createElement("a");
+      link.className = "sent-link";
+      link.href = "#";
+      link.append(icon("page"), file.name);
+      link.addEventListener("click", (event) => {
+        event.preventDefault();
+        openSent(file, item);
+      });
+      item.append(link);
+    }
+    return item;
+  }
+  item.classList.add(file.state === "gone" ? "gone" : "not-served");
+  item.append(sentName(file), span("sent-note", sentWords(file)));
+  return item;
+}
+
+/** A file's name, which offers its path to copy, and to reveal where it is on this machine. */
+function sentName(file: SentFile): HTMLElement {
+  const name = document.createElement("a");
+  name.className = "sent-name";
+  name.href = "#";
+  name.append(icon(file.image ? "image" : "page"), file.name);
+  name.addEventListener("click", (event) => {
+    event.preventDefault();
+    showPathMenu(event.clientX, event.clientY, file.given);
+  });
+  return name;
+}
+
+/** A served image, from what the server returned, or asked for once while it is not known. */
+function drawSentImage(item: HTMLElement, file: SentFile): void {
+  const key = sentKey(file);
+  const held = sentData.get(key);
+  if (held && "data" in held) {
+    const image = document.createElement("img");
+    image.className = "turn-image sent-image";
+    image.alt = file.name;
+    image.src = held.data;
+    item.append(image, span("sent-note", file.name));
+    return;
+  }
+  if (held) {
+    item.classList.add(held.problem === SENT_WORDS.gone ? "gone" : "not-served");
+    item.append(sentName(file), span("sent-note", held.problem));
+    return;
+  }
+  item.append(span("sent-note", `Loading ${file.name}…`));
+  if (sentAsked.has(key)) return;
+  sentAsked.add(key);
+  post("files", { want: "sent", root: file.root, path: file.path, session: file.session });
+}
+
+/**
+ * Opens a sent file that is not an image in the Files view. That view shows the scratchpad of
+ * the session the chat follows, so a file in another session's scratchpad says so instead.
+ */
+function openSent(file: SentFile, item: HTMLElement): void {
+  if (file.root === "scratch" && file.session !== filesSession) {
+    item.querySelector(".sent-note")?.remove();
+    item.append(span("sent-note", "In the scratchpad of another session; the Files view shows the "
+      + "scratchpad of the session the chat follows."));
+    return;
+  }
+  showFile(file.root!, file.path!);
+}
+
+/** The server's answer for a sent image: each row that shows it is drawn again. */
+function takeSent(frame: {
+  root: string; path: string; session: string | null; status?: number; media_type?: string | null;
+  data?: string | null; text?: string | null; error?: string | null;
+}): void {
+  const key = sentKey(frame);
+  sentAsked.delete(key);
+  if (frame.status === 200 && frame.data) sentData.set(key, { data: frame.data });
+  else if (frame.status === 200 && frame.text !== null && frame.text !== undefined && frame.media_type === "image/svg+xml") {
+    sentData.set(key, { data: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(frame.text)}` });
+  } else if (frame.status === 200) sentData.set(key, { problem: "kyo serve did not return it as an image." });
+  else if (frame.status === 404) sentData.set(key, { problem: SENT_WORDS.gone });
+  else sentData.set(key, { problem: frame.error || "The server did not return the file." });
+  for (const item of document.querySelectorAll<HTMLElement>(".sent-file[data-sent]")) {
+    const file = sentRows.get(item);
+    if (item.dataset.sent === key && file) keepingPlace(() => item.replaceWith(drawSentFile(file)));
+  }
+}
+
+/** The `SendUserFile` calls of a session read whole for the History reader, with their files. */
+function takeReaderSent(document_: { tool_calls?: ToolCall[]; sent_files?: SentCall[] }): void {
+  for (const sent of document_.sent_files ?? []) sentFiles.set(sent.call_id, sent.files);
+  readerSent = (document_.tool_calls ?? []).filter((call) => call.name === SEND_USER_FILE);
+}
+
+/** The reader's sent files, each card placed among the prompts and replies by its time. */
+function placeReaderSent(turns: Turn[], replies: Reply[]): void {
+  const ats = new Map<string, string>([
+    ...turns.map((turn): [string, string] => [`t:${turn.id}`, turn.at]),
+    ...replies.map((reply): [string, string] => [`r:${reply.message_id}`, reply.at]),
+  ]);
+  for (const call of readerSent) {
+    const card = drawSent(call);
+    card.dataset.at = call.at;
+    const next = Array.from(historyReader.children).find((node) => {
+      const at = (node as HTMLElement).dataset.at ?? ats.get((node as HTMLElement).dataset.hkey ?? "");
+      return at !== undefined && at > call.at;
+    });
+    historyReader.insertBefore(card, next ?? null);
+  }
 }
 
 /**
@@ -2056,6 +2258,8 @@ const kyo = {
         place(`d:${delivery.uuid}`, delivery.at, delivery.text ?? "", () => drawDelivery(delivery));
         linkPlaced(`d:${delivery.uuid}`);
       }
+      // KYO-993: where each sent file is, which the call's card is drawn from.
+      for (const sent of batch.sent_files ?? []) sentFiles.set(sent.call_id, sent.files);
       for (const call of batch.tool_calls ?? []) {
         const version = `${call.result?.text ?? ""}${call.result?.is_error ?? ""}`;
         // KYO-940: the transcript's record of a call drawn while it was pending takes its card.
@@ -8928,6 +9132,7 @@ function drawReader(turns: Turn[], replies: Reply[]): void {
     outline.push(row);
     return element;
   }));
+  placeReaderSent(turns, replies);
   if (!items.length) historyReader.append(historyNote("This session holds no prompt or reply."));
   document.getElementById("history-outline")!.replaceChildren(...outline);
   drawAttachments();
@@ -9108,6 +9313,7 @@ const historyFrames = {
       return;
     }
     const document_ = frame.document as { turns?: Turn[]; replies?: Reply[] };
+    takeReaderSent(document_ as { tool_calls?: ToolCall[]; sent_files?: SentCall[] });
     drawReader(document_.turns ?? [], document_.replies ?? []);
     const place = current(readerPlaces);
     if (place && place.session === frame.session) {
@@ -9679,3 +9885,6 @@ new MutationObserver(() => {
 }).observe(boxes, { childList: true, subtree: true, characterData: true });
 
 (window as any).kyo = Object.assign(kyo, recordFrames, fileFrames, historyFrames, configFrames);
+
+// KYO-993: a sent image's bytes, asked for by the chat or the History reader.
+Object.assign(kyo, { filesSent: takeSent });
