@@ -683,6 +683,7 @@ Dates are UTC, so a record completed in the evening west of Greenwich can carry 
 
 ## (no scope declared)
 
+- **2026-12-03** — `KYO-1013` (bug) — The line under the composer names the question's tool call for up to half a second before it says the session waits
 - **2026-12-03** — `KYO-1012` (task) — The status bar shows per-model weekly usage windows when a file another program writes holds them
 - **2026-12-03** — `KYO-1011` (bug) — Check scenario E's waiting check failed in one of ten runs inside the guest
 - **2026-12-03** — `KYO-1010` (task) — kyo statusline records the names of rate-limit keys it does not recognise
