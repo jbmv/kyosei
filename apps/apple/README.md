@@ -762,6 +762,7 @@ of its title; a citable element is anchored as before, and nothing else shows a 
 - apps/apple/web/src/chat.ts#enterHistory
 - apps/apple/web/src/chat.ts#askHistory
 - apps/apple/web/src/chat.ts#drawHistory
+- apps/apple/web/src/chat.ts#drawHistorySessions
 - apps/apple/web/src/chat.ts#drawOpened
 - apps/apple/web/src/chat.ts#openMessage
 - apps/apple/web/src/chat.ts#showReaderPlace
@@ -776,7 +777,10 @@ when, and the session's title, above an excerpt with the match marked. A click o
 session's chat at the message, reports the result to the server's `history/recent` route, and
 leaves a Results button in the top bar that returns to the list. The side bar lists the
 results opened most recently as the server keeps them, so that every device shows the same
-list. Command-Shift-F opens the view. It needs a device token of any permission and a project
+list. The side bar also lists the project's sessions, newest first, and the landing page
+below the search field lists the same rows (KYO-995), so a project opened with the drawer
+shut shows its sessions; while the drawer is docked open the landing page does not repeat
+them, and a project with no session says so. Command-Shift-F opens the view. It needs a device token of any permission and a project
 that has opted in to reading transcripts. The logic is in `web/src/searchhistory.ts`, and the
 view itself is drawn in `web/src/chat.ts`.
 

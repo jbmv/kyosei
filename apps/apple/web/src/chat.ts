@@ -8969,8 +8969,8 @@ function drawAttachments(): void {
   setKind("history-attachments", rows);
 }
 
-/** The project's sessions in the History side bar, newest first, each opening in the reader. */
-function drawHistorySessions(): void {
+/** The project's sessions, newest first, each opening in the reader: one row per session. */
+function historySessionRows(): HTMLElement[] {
   const sessions = [...(menu?.sessions.sessions ?? [])]
     .sort((a, b) => (a.first_seen < b.first_seen ? 1 : a.first_seen > b.first_seen ? -1 : 0));
   const rows = sessions.map((row) => {
@@ -8982,7 +8982,17 @@ function drawHistorySessions(): void {
     if (row.live) item.classList.add("live");
     return item;
   });
-  fill(document.getElementById("history-sessions")!, rows.length ? rows : [emptyRow("No session yet.")]);
+  return rows.length ? rows : [emptyRow("No session yet.")];
+}
+
+/**
+ * The sessions in the History side bar and, below the search, on the landing page (KYO-995).
+ * Both are filled from the same rows; the landing's copy is hidden by CSS while the drawer
+ * is docked open (`body.dock-left`), where the side bar already shows the list.
+ */
+function drawHistorySessions(): void {
+  fill(document.getElementById("history-sessions")!, historySessionRows());
+  fill(document.getElementById("history-landing-sessions")!, historySessionRows());
 }
 
 /**
