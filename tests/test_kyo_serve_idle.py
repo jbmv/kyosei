@@ -273,6 +273,84 @@ def test_a_second_message_waits_for_a_turn_of_the_persons(bed: Bed, store_home: 
     assert len(idle_rows(store_home)) == 2
 
 
+REPEAT_TEXT_3H = (
+    "Automated message from kyo serve, not typed by the person: the main chat has had no "
+    "activity for 3 hours 5 minutes, and a subagent is still running. This message refreshes "
+    "your prompt cache. Nothing is asked of you right now."
+)
+
+
+def _with_subagent(bed: Bed) -> None:
+    shown = bed.screen_file.read_text(encoding="utf-8")
+    bed.screen_file.write_text(
+        shown + "  ◯ general-purpose  Run sleep and reply finished\n", encoding="utf-8"
+    )
+
+
+def _next_look(bed: Bed, store_home: Path, idle, at: datetime, reply: datetime) -> list[str]:
+    bed.append([reply_record(f"r-{reply.timestamp()}", reply)])
+    idle.clock["now"] = at
+    cache(store_home, at + timedelta(minutes=2))
+    return idle.tick()
+
+
+def test_a_running_subagent_is_warmed_at_each_expiry(bed: Bed, store_home: Path) -> None:
+    idle = ready(bed, store_home)
+    _with_subagent(bed)
+    assert idle.tick() == [OLD]
+    second = NOW + timedelta(minutes=55)
+    assert _next_look(bed, store_home, idle, second, NOW + timedelta(seconds=20)) == [OLD]
+    third = second + timedelta(minutes=55)
+    assert _next_look(bed, store_home, idle, third, second + timedelta(seconds=20)) == [OLD]
+    assert len(idle_rows(store_home)) == 3
+    assert serve_idle.message_text(185, third, subagents=True, repeat=True) == REPEAT_TEXT_3H
+    assert serve_idle.message_text(185, third, subagents=True, repeat=True).startswith(
+        serve_idle.AUTOMATED_PREFIX
+    )
+    assert any("a subagent is still running" in line for line in keys_sent(bed))
+
+
+def test_the_repeats_stop_six_hours_after_the_persons_last_turn(bed: Bed, store_home: Path) -> None:
+    assert timedelta(hours=6) == serve_idle.REPEAT_LIMIT
+    idle = ready(bed, store_home)
+    _with_subagent(bed)
+    assert idle.tick() == [OLD]
+    # The person's last turn is the recorded session's, at LAST; just under six hours on, a
+    # repeat is sent, and from six hours on none is.
+    near = LAST + serve_idle.REPEAT_LIMIT - timedelta(minutes=1)
+    assert _next_look(bed, store_home, idle, near, NOW + timedelta(seconds=20)) == [OLD]
+    # Long enough after the reply to that repeat for the session to count as idle again, so
+    # that only the limit can be what withholds the message.
+    past = near + timedelta(minutes=55)
+    assert _next_look(bed, store_home, idle, past, near + timedelta(seconds=20)) == []
+    assert len(idle_rows(store_home)) == 2
+
+
+def test_the_closeout_message_is_not_repeated_without_a_subagent(
+    bed: Bed, store_home: Path
+) -> None:
+    idle = ready(bed, store_home)
+    assert idle.tick() == [OLD]
+    later = NOW + timedelta(minutes=55)
+    assert _next_look(bed, store_home, idle, later, NOW + timedelta(seconds=20)) == []
+    assert len(idle_rows(store_home)) == 1
+
+
+def test_a_warmed_session_is_not_then_sent_the_closeout_message(bed: Bed, store_home: Path) -> None:
+    idle = ready(bed, store_home)
+    _with_subagent(bed)
+    assert idle.tick() == [OLD]
+    bed.screen_file.write_text(
+        bed.screen_file.read_text(encoding="utf-8").replace(
+            "  ◯ general-purpose  Run sleep and reply finished\n", ""
+        ),
+        encoding="utf-8",
+    )
+    later = NOW + timedelta(minutes=55)
+    assert _next_look(bed, store_home, idle, later, NOW + timedelta(seconds=20)) == []
+    assert len(idle_rows(store_home)) == 1
+
+
 def test_the_period_is_remembered_by_the_log_and_the_transcript_not_by_the_server(
     bed: Bed, store_home: Path
 ) -> None:
