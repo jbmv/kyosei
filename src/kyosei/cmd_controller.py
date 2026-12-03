@@ -170,7 +170,16 @@ PANE_FORMAT = (
 )
 
 #: tmux's own words for "there is no server on this socket" (an answer, not a fault).
-_NO_SERVER = re.compile(r"no server running|error connecting to .*no such file or directory", re.I)
+#: "server exited unexpectedly" is the client's message when its connection closes before
+#: any reply (client.c, CLIENT_EXIT_LOST_SERVER, unchanged from tmux 3.7c to 3.8): the
+#: server it reached was shutting down (kill-server), had exited with the connection still
+#: unaccepted (its last session ended), or crashed. Its sessions are gone in each case,
+#: and the next command is told "no server running" (KYO-1006).
+_NO_SERVER = re.compile(
+    r"no server running|error connecting to .*no such file or directory"
+    r"|server exited unexpectedly",
+    re.I,
+)
 #: ... and for "the server has no sessions" from ``list-panes -a``.
 _NO_TARGET = re.compile(r"no current target|no sessions", re.I)
 

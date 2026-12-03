@@ -1160,3 +1160,86 @@ def test_kyo988_c1_a_start_where_the_plugin_is_installed_says_it_is(
     assert run.code == 0, run
     hooks = run.json["session_hooks"]
     assert (hooks["installed"], hooks["route"]) == (True, "plugin"), hooks
+
+
+# ------------------------------- KYO-1006: "server exited unexpectedly" is no server
+
+#: tmux's client prints this (client.c, CLIENT_EXIT_LOST_SERVER, in 3.7c and 3.8 alike)
+#: when its connection closes before any reply: a server shutting down, one that exited
+#: with the connection unaccepted after its last session ended, or one that crashed.
+LOST_SERVER = "server exited unexpectedly"
+
+
+class _AnswersWith:
+    """A tmux whose every command fails with one stderr, as the real client would."""
+
+    spelled = "tmux -S /x/sock"
+
+    def __init__(self, stderr: str) -> None:
+        self.stderr = stderr
+
+    def run(self, *args: str, input: str | None = None) -> subprocess.CompletedProcess:
+        return subprocess.CompletedProcess(["tmux", *args], 1, "", self.stderr + "\n")
+
+
+def test_kyo1006_the_lost_server_wording_lists_no_sessions_and_no_server() -> None:
+    tmux = _AnswersWith(LOST_SERVER)
+    assert cmd_controller.panes(tmux) == []
+    assert cmd_controller.server_running(tmux) is False
+    # Any other failure is still a fault, named with tmux's own words.
+    fault = _AnswersWith("protocol version mismatch (client 8, server 7)")
+    with pytest.raises(cmd_controller.KyoseiError, match="could not list the sessions"):
+        cmd_controller.panes(fault)
+    with pytest.raises(cmd_controller.KyoseiError, match="protocol version mismatch"):
+        cmd_controller.server_running(fault)
+
+
+class _ClosingListener:
+    """A unix socket that accepts each connection and closes it unanswered: what tmux's
+    server does with a new client once kill-server has begun (``server_accept`` while
+    ``server_exit`` is set)."""
+
+    def __init__(self, path: Path) -> None:
+        import socket
+        import threading
+
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.bind(str(path))
+        self.sock.listen(8)
+        self.sock.settimeout(0.1)
+        self.stopped = threading.Event()
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.thread.start()
+
+    def _serve(self) -> None:
+        while not self.stopped.is_set():
+            try:
+                conn, _ = self.sock.accept()
+            except TimeoutError:
+                continue
+            conn.close()
+
+    def close(self) -> None:
+        self.stopped.set()
+        self.thread.join()
+        self.sock.close()
+
+
+def test_kyo1006_list_reads_a_server_that_closes_the_connection_as_no_server(
+    env, registered: Path
+) -> None:
+    listener = _ClosingListener(env["socket"])
+    try:
+        # The real tmux client's words for this, on this machine's tmux.
+        said = tmux(env["socket"], "list-panes", "-a")
+        assert said.returncode == 1 and said.stderr.strip() == LOST_SERVER, said
+        run = invoke(["controller", "list", "--json"])
+        assert run.code == 0, run
+        assert run.json["server_running"] is False
+        assert [(p["project"], p["claude_alive"]) for p in run.json["projects"]] == [
+            ("proj", False)
+        ]
+        tmux_ = cmd_controller.resolve_tmux(dict(os.environ))
+        assert cmd_controller.panes(tmux_) == []
+    finally:
+        listener.close()
