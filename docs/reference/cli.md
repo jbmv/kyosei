@@ -1727,7 +1727,7 @@ Usage: `kyo statusline [-h] [--root ROOT] [--actor ACTOR] [--json] [--full] [--s
 
 - `--install` — optional. set statusLine in Claude Code's user settings (~/.claude/settings.json, or $CLAUDE_CONFIG_DIR's) to run `kyo statusline`; refuses when a different status line is set
 - `--uninstall` — optional. remove the statusLine entry --install set, and no other
-- `--print` — optional. with --install or --uninstall: show the change and write nothing
+- `--print` — optional. with --install or --uninstall: show the change and write nothing; alone: list the unrecognised rate_limits key names saved so far (KYO-1010)
 
 Also accepts the options every command accepts: `--help`, `--root`, `--actor`, `--json`, `--full`, `--slim`, `--compact-json`, `--pretty`.
 
