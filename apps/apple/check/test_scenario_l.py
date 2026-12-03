@@ -7,9 +7,14 @@ The steps, each an assertion:
 - L.ended: the followed session ends at the server while the app is suspended, and the server
   lists a second as live.
 - L.follows: once the app runs again, its chat shows the second session within seconds, with no
-  project switch and no relaunch. Before KYO-991 it stayed on the ended session: the app read
-  the project again, found the ended session it had followed still selected, and passed over
-  the live session that was already listed.
+  project switch and no relaunch.
+
+Measured at KYO-991: this suspension does not reproduce the stall. With the fix removed the
+app also follows the second session within six seconds, because the stream of the pane it was
+following reports the pane's new session id (the ``session`` event), and that path selects
+the new session before the project is read again. The scenario is kept as the check that a
+suspended app follows a session started meanwhile; ``SuccessorTests.swift`` holds the case
+of a project read that lists an ended followed session beside a live one.
 """
 
 from __future__ import annotations
