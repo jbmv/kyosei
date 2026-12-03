@@ -8730,6 +8730,11 @@ function groupBox(session: string, items: { found: Found; index: number }[]): HT
   return box;
 }
 
+/** KYO-995: the sessions are the landing page's content only while nothing is searched for. */
+function showHistoryLanding(): void {
+  document.getElementById("history-landing")!.hidden = historyFound.length > 0 || historyText.trim() !== "";
+}
+
 function drawHistory(): void {
   const rows: HTMLElement[] = groupBySession(historyFound).map(({ session, items }) => groupBox(session, items));
   const asked = searchQuery(historyText, historyRoles, null) !== null;
@@ -8738,6 +8743,7 @@ function drawHistory(): void {
   else if (asked && !historyFound.length) rows.push(historyNote("Nothing said in this project holds it."));
   else if (!asked && historyText.trim()) rows.push(historyNote("Type two letters or more, with You or Claude on."));
   historyResults.replaceChildren(...rows);
+  showHistoryLanding();
   const more = document.getElementById("history-more")!;
   more.hidden = !historyCursor || historyWaiting;
   if (current(readerPlaces) === null) {
@@ -9038,6 +9044,7 @@ document.getElementById("history-outline")!.addEventListener("click", (event) =>
 
 historyField.addEventListener("input", () => {
   historyText = historyField.value;
+  showHistoryLanding();
   window.clearTimeout(historyTimer);
   historyTimer = window.setTimeout(() => askHistory(), 300);
 });

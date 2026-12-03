@@ -780,7 +780,8 @@ results opened most recently as the server keeps them, so that every device show
 list. The side bar also lists the project's sessions, newest first, and the landing page
 below the search field lists the same rows (KYO-995), so a project opened with the drawer
 shut shows its sessions; while the drawer is docked open the landing page does not repeat
-them, and a project with no session says so. Command-Shift-F opens the view. It needs a device token of any permission and a project
+them, a search puts the list away until the field is cleared, and a project with no
+session says so. Command-Shift-F opens the view. It needs a device token of any permission and a project
 that has opted in to reading transcripts. The logic is in `web/src/searchhistory.ts`, and the
 view itself is drawn in `web/src/chat.ts`.
 

@@ -62,3 +62,17 @@ test("a project with no session says so on the landing", async (t) => {
   const text = await opened.run<string>(`document.getElementById("history-landing-sessions").textContent`);
   assert.equal(text, "No session yet.");
 });
+
+test("a search puts the list away, and clearing it brings the list back", async (t) => {
+  if (!page) return t.skip("no Chrome on this machine");
+  const opened = await open(sessions);
+  const shown = `getComputedStyle(document.getElementById("history-landing")).display !== "none"`;
+  await opened.type("anchor");
+  assert.equal(await opened.run<boolean>(shown), false);
+  await opened.run(`(() => {
+    const field = document.querySelector(".history-search");
+    field.value = "";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  })()`);
+  assert.equal(await opened.run<boolean>(shown), true);
+});
