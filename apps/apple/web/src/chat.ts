@@ -5353,8 +5353,9 @@ function showSentPreview(text: string, marks: PreviewMark[] = []): void {
   const element = drawTurn({ id: "sending", at, text }, undefined, marks);
   // KYO-999: the links the landed turn is given (`linkPlaced`), from the text at the press.
   // A path the server has already placed is a link at once; one not yet asked is asked, and
-  // linked when the answer comes, as in a turn.
-  pathContext.set(element, { mention: false });
+  // linked when the answer comes, as in a turn. It is asked with the followed session, as the
+  // landed turn is (KYO-998), so that one answer serves both.
+  pathContext.set(element, { mention: false, session: filesSession });
   element.classList.add("sending");
   element.dataset.at = at;
   chat.append(element);

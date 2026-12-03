@@ -38,7 +38,7 @@ async function open(here: Page): Promise<void> {
         message_id: `m${index}`, at: later(index + 1), text: "A paragraph of reply that takes room. ".repeat(20),
       })),
     })});
-    window.kyo.filesResolved({ given: "docs/plan.md", status: 200, document: ${JSON.stringify(resolved)} });
+    window.kyo.filesResolved({ given: "docs/plan.md", session: "S1", status: 200, document: ${JSON.stringify(resolved)} });
   })()`);
 }
 
