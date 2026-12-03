@@ -128,6 +128,8 @@ describe.
 - apps/apple/Sources/KyoseiMac/SessionFeed.swift#projects
 - apps/apple/Sources/KyoseiMac/SessionFeed.swift#readProjects
 - apps/apple/Sources/KyoseiMac/SessionFeed.swift#readLiveSessions
+- apps/apple/Sources/KyoseiMac/SessionFeed.swift#sendMenu
+- apps/apple/Sources/KyoseiMac/SessionFeed.swift#sidePanelList
 - apps/apple/Sources/KyoseiMac/SessionFeed.swift#followProjects
 - apps/apple/Sources/KyoseiMac/SessionFeed.swift#verifyProject
 - apps/apple/web/src/projects.ts
@@ -151,6 +153,13 @@ KYO-1002), and the list of projects every thirty and whenever the dropdown is op
 started before that route existed answers it 404; the app then reads each project's session
 list in turn, as it did before, and asks for the route again when it next reads the list of
 projects.
+
+The side panel's list of the project's sessions takes its live rows from that same request,
+and is redrawn when they change (KYO-1009). Its rows for sessions that are not live come from
+the project's own session list, which the app reads when a session starts or ends and
+otherwise every thirty seconds; the changes of the followed session are read every ten
+seconds, and at once when another session is followed. Against a server without the route, or
+while a read of it fails, the app reads the session list every five seconds.
 
 The app opens on the project it last showed. On a first run, or when the server no longer
 lists that project, it shows the list of projects in place of the chat. The logic is in

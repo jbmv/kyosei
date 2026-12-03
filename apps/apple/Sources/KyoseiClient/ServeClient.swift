@@ -144,6 +144,13 @@ extension ServeClient {
         try JSONDecoder().decode(LiveProjectList.self, from: data).projects
     }
 
+    /// The same read as `liveSessions()`, answered as the server sent it (KYO-1009): the
+    /// side panel hands its project's live rows to the page whole, with fields `SessionRow`
+    /// does not decode.
+    public func liveSessionsData() async throws -> Data {
+        try await read("v1/live-sessions").data
+    }
+
     /// Whether a read was refused because the server has no such route, as a `kyo serve`
     /// older than the route answers it.
     public static func routeMissing(_ error: Error) -> Bool {
