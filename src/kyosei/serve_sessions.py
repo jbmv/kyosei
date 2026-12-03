@@ -890,6 +890,27 @@ class ProjectSessions:
         rows.sort(key=lambda row: not row["live"])  # stable: newest first within each
         return {"ok": True, "sessions": rows, "problem": file.problem}
 
+    def live(self) -> dict:
+        """The sessions a process runs on, each row as :meth:`list_sessions` gives it.
+
+        For ``GET /v1/live-sessions`` (KYO-1002). An ended entry is passed over before its
+        row is made, so neither its title nor its prompt count is read; an unended one costs
+        the pane lookup that says whether a process still runs it.
+        """
+        file = read_sessions(self.paths.sessions)
+        rows = [
+            row
+            for row in (
+                self._row(entry) for entry in file.entries if entry.get("state") != STATE_ENDED
+            )
+            if row["live"]
+        ]
+        if rows:
+            counts = prompt_counts(self.paths.store_root)
+            for row in rows:
+                row["prompts"] = counts.get(str(row["session_id"]))
+        return {"sessions": rows, "problem": file.problem}
+
     def _row(self, entry: dict) -> dict:
         row = {
             "session_id": entry.get("session_id"),
