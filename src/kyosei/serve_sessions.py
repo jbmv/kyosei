@@ -84,6 +84,7 @@ from __future__ import annotations
 import functools
 import hashlib
 import json
+import os
 import queue
 import re
 import sqlite3
@@ -294,6 +295,134 @@ def _pending_calls_json(live: Any) -> list[dict]:
             "pending": True,
         }
     ]
+
+
+# ------------------------------------------------------- files sent to the person (KYO-993)
+
+#: The harness tool by which an agent sends the person files: its input names them by
+#: absolute path on this machine (``files``), with a ``caption``.
+SEND_USER_FILE = "SendUserFile"
+
+#: What a sent file is to a client: one it can fetch through the file routes, one that was
+#: under a served root and is no longer there, or one the server does not serve.
+SENT_SERVED = "served"
+SENT_GONE = "gone"
+SENT_NOT_SERVED = "not-served"
+
+_SENT_DETAILS = {
+    "outside-every-root": (
+        "the file is on the server's machine, outside every root kyo serve serves, so it is "
+        "not served"
+    ),
+    "scratch-not-recorded": (
+        "the file is on the server's machine, outside every root kyo serve serves; the session "
+        "has recorded no scratchpad directory (`kyo sessions scratch <dir>`), which would be one"
+    ),
+    "not-shown": "the file is inside a root on the server's machine, but git does not show it",
+    "not-found": "no root kyo serve serves holds a file at that relative path",
+    "gone": "the file is no longer on the server's machine",
+}
+
+
+def _sent_file_json(paths: ProjectPaths, session_id: str, given: str) -> dict:
+    """Where one sent file is: a root and a path a client fetches it by, or why it has none.
+
+    Only the served roots are looked at on disk: the code and store roots and the session's
+    recorded scratchpad directory. A path outside all of them is placed by its text alone
+    and nothing at it is read, so naming a path in a transcript widens nothing kyo serve
+    reads. Inside a root, the checks are the blob route's own (``serve_tree._file_target``).
+    """
+    from . import serve_tree  # imports serve_send, which imports this module
+
+    name = given.rstrip("/").rsplit("/", 1)[-1] or given
+    kind = serve_tree.media_type(name)
+    entry: dict[str, Any] = {
+        "given": given,
+        "name": name,
+        "media_type": kind,
+        "image": kind.startswith("image/"),
+        "root": None,
+        "path": None,
+        "session": None,
+    }
+
+    def placed(state: str, reason: str | None, detail: str | None, **where: Any) -> dict:
+        return {**entry, **where, "state": state, "reason": reason, "detail": detail}
+
+    roots = list(serve_tree.served_roots(paths))
+    scratch_refusal: Refusal | None = None
+    try:
+        roots.append(serve_tree._scratch_root(paths, session_id))
+    except Refusal as refusal:
+        scratch_refusal = refusal
+    absolute = given.startswith("/")
+    for root in roots:
+        for relpath in serve_tree._candidates(root, given):
+            if not relpath:
+                continue
+            where = {
+                "root": root.name,
+                "path": relpath,
+                "session": session_id if root.name == serve_tree.ROOT_SCRATCH else None,
+            }
+            try:
+                serve_tree._file_target(root, relpath)
+            except Refusal as refusal:
+                reason = refusal.extra.get("reason") or "not-shown"
+                if not absolute:
+                    break  # a relative path is tried against the next root
+                if reason == "not-shown" and not os.path.lexists(root.path / relpath):
+                    return placed(SENT_GONE, "gone", _SENT_DETAILS["gone"], **where)
+                return placed(SENT_NOT_SERVED, reason, str(refusal), **where)
+            return placed(SENT_SERVED, None, None, **where)
+    if not absolute:
+        return placed(SENT_NOT_SERVED, "not-found", _SENT_DETAILS["not-found"])
+    reason = (scratch_refusal.extra.get("reason") if scratch_refusal else None) or ""
+    if reason in ("scratch-gone", "scratch-unfit"):
+        # The session recorded a directory that is no longer served; a file it held is
+        # placed by text against the recorded path, which is read no further.
+        recorded = serve_tree._recorded_scratch(paths, session_id)
+        relpath = serve_tree._lexically_inside(recorded, os.path.normpath(given))
+        if relpath:
+            where = {"root": serve_tree.ROOT_SCRATCH, "path": relpath, "session": session_id}
+            if reason == "scratch-gone":
+                return placed(SENT_GONE, "gone", _SENT_DETAILS["gone"], **where)
+            return placed(SENT_NOT_SERVED, reason, str(scratch_refusal), **where)
+    if reason == "scratch-not-recorded":
+        return placed(SENT_NOT_SERVED, reason, _SENT_DETAILS[reason])
+    return placed(SENT_NOT_SERVED, "outside-every-root", _SENT_DETAILS["outside-every-root"])
+
+
+def sent_files_json(paths: ProjectPaths, session_id: str, calls: Iterable[Any]) -> list[dict]:
+    """The ``SendUserFile`` calls among ``calls``, each with where its files are (KYO-993).
+
+    A client draws such a call apart from the run of tool calls and fetches each served file
+    through ``files/{root}/blob/{path}``, the scratch root by ``files/scratch/{session}/...``,
+    rather than opening a path on the server's machine that it cannot reach.
+    """
+    found = []
+    for call in _latest(list(calls), lambda c: c.call_id):
+        if call.name != SEND_USER_FILE:
+            continue
+        given = dict(call.input or {}).get("files")
+        files = (
+            [item for item in given if isinstance(item, str) and item]
+            if isinstance(given, list)
+            else []
+        )
+        found.append(
+            {
+                "call_id": call.call_id,
+                "files": [_sent_file_json(paths, session_id, item) for item in files],
+            }
+        )
+    return found
+
+
+def _sent_files(paths: ProjectPaths, session_id: str, calls: Iterable[Any]) -> dict:
+    """``{"sent_files": [...]}`` when ``calls`` holds a ``SendUserFile`` call, else nothing."""
+    found = sent_files_json(paths, session_id, calls)
+    return {"sent_files": found} if found else {}
 
 
 def _subagent_json(ref: Any, live: Any = None) -> dict:
@@ -818,6 +947,7 @@ class ProjectSessions:
             "why": live.transcript.why,
             "facts": _facts_json(live.facts()),
             **objects_json(lists, live),
+            **_sent_files(self.paths, session_id, lists[2]),
         }
 
     def image(self, session_id: str, turn_id: str, index: int) -> tuple[str, bytes]:
@@ -1249,6 +1379,7 @@ class _Sampler:
                         "session_id": self.session_id,
                         "cursor": cursor,
                         **objects_json(lists, live),
+                        **_sent_files(self.project.paths, self.session_id, lists[2]),
                         **({"pending_tool_calls": now_pending} if pending_changed else {}),
                     },
                     event_id=cursor,
