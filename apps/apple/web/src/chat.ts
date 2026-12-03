@@ -10,7 +10,7 @@ import {
 import {
   type Answer, type ChatLink, type Entry, type Mapping, type Mention, type RootInfo, type TreeRow, HIGHLIGHT_CHARS,
   type FileSort, type FoundFile, type Recent, BY_NAME, SEARCH_MIN_CHARS, iconOf, kindWords, addressLink, answerOf, foundFiles, orderFound, recentEntries, dirKey, entriesOf, entryOf, fileKind, folderOf, foldersAbove, headOf, hrefPath, isDotfile, isPerSession,
-  languageOf, lineCount, linkPlace, localPath, looksOutside, webAddresses, withLink, mentioned, nameOf, pathSpans, rootLabel,
+  languageOf, lineCount, linkPlace, localPath, looksOutside, pathKey, webAddresses, withLink, mentioned, nameOf, pathSpans, rootLabel,
   rootShown, servedRoots, serverPath, sizeWords, stands, treeRows, wholePath,
 } from "./files";
 import { highlight, render } from "./pipeline";
@@ -2035,7 +2035,9 @@ function drawCommandOutput(output: CommandOutput): HTMLElement {
 }
 
 const kyo = {
-  clear(): void {
+  clear(session: string | null = null): void {
+    // KYO-998: the app names the session whose turns follow, before the menu does.
+    if (session) followFilesSession(session);
     endAnchorMode();
     turnsLoaded = false;
     dropSentPreview();
@@ -7394,6 +7396,8 @@ document.addEventListener("click", (event) => {
 const pathAnswers = new Map<string, { answer: Answer; at: number }>();
 /** The paths asked and not yet answered, those still to ask, and how many are out. */
 const pathsAsked = new Set<string>();
+/** What each key of a path asked stands for: the text and the session it was written in. */
+const pathAsking = new Map<string, { given: string; session: string | null }>();
 const pathQueue: string[] = [];
 let pathsOut = 0;
 const PATHS_AT_ONCE = 4;
@@ -7402,35 +7406,44 @@ let pathsRefused = false;
 /** The drawn elements that hold a path still unanswered, by the path. */
 const pathHolders = new Map<string, Set<HTMLElement>>();
 /** Whether a drawn element's files count as mentioned in the session. */
-const pathContext = new WeakMap<HTMLElement, { mention: boolean }>();
+const pathContext = new WeakMap<HTMLElement, { mention: boolean; session?: string | null }>();
 const relinkWaiting = new Set<HTMLElement>();
 let relinkTimer: number | undefined;
 let mentions: Mention[] = [];
 let chatLinks: ChatLink[] = [];
 const PATH_SKIPPED = "a, button, pre, summary, textarea, .katex, .thinking";
 
-function knownPath(given: string): Answer | null {
-  const known = pathAnswers.get(given);
+/** The session a drawn element's text is in, which the server places a scratchpad path by (KYO-998). */
+function sessionOf(holder: HTMLElement): string | null {
+  return pathContext.get(holder)?.session ?? null;
+}
+
+function knownPath(given: string, session: string | null): Answer | null {
+  const known = pathAnswers.get(pathKey(given, session));
   return known && stands(known.answer, known.at, Date.now()) ? known.answer : null;
 }
 
 function sendPathQuestions(): void {
   while (pathsOut < PATHS_AT_ONCE && pathQueue.length) {
     // The path asked last is the one drawn last, which is the one nearest the reader.
-    const given = pathQueue.pop()!;
+    const key = pathQueue.pop()!;
     pathsOut += 1;
-    post("files", { want: "resolve", given });
+    const asked = pathAsking.get(key)!;
+    post("files", { want: "resolve", given: asked.given, session: asked.session });
   }
 }
 
 /** Asks the server where a path is, once, and notes the element to draw again when it says. */
 function askPath(given: string, holder: HTMLElement): void {
   if (pathsRefused) return;
-  if (!pathHolders.has(given)) pathHolders.set(given, new Set());
-  pathHolders.get(given)!.add(holder);
-  if (pathsAsked.has(given)) return;
-  pathsAsked.add(given);
-  pathQueue.push(given);
+  const session = sessionOf(holder);
+  const key = pathKey(given, session);
+  pathAsking.set(key, { given, session });
+  if (!pathHolders.has(key)) pathHolders.set(key, new Set());
+  pathHolders.get(key)!.add(holder);
+  if (pathsAsked.has(key)) return;
+  pathsAsked.add(key);
+  pathQueue.push(key);
   sendPathQuestions();
 }
 
@@ -7445,6 +7458,8 @@ function pathTitle(answer: Answer): string {
 function dressPathLink(link: HTMLAnchorElement, given: string, answer: Answer, holder: HTMLElement): void {
   link.setAttribute("href", "#");
   link.dataset.given = given;
+  const session = sessionOf(holder);
+  if (session) link.dataset.session = session;
   link.className = answer.kind === "file" ? "path-link" : "path-link outside";
   link.title = pathTitle(answer);
   if (answer.kind === "file" && pathContext.get(holder)?.mention && answer.type !== "dir") {
@@ -7467,7 +7482,7 @@ function linkPaths(holder: HTMLElement): void {
   for (const link of Array.from(holder.querySelectorAll<HTMLAnchorElement>("a[data-local]"))) {
     const given = hrefPath(link.dataset.local ?? "");
     if (!given) continue;
-    const answer = knownPath(given);
+    const answer = knownPath(given, sessionOf(holder));
     if (!answer) {
       askPath(given, holder);
     } else if (answer.kind !== "none") {
@@ -7481,7 +7496,7 @@ function linkPaths(holder: HTMLElement): void {
   for (const link of Array.from(holder.querySelectorAll<HTMLAnchorElement>('a[href^="http://"]'))) {
     const given = link.textContent ?? "";
     if (link.getAttribute("href") !== `http://${given}` || !/^[\w.+-]+\.[A-Za-z0-9]+$/.test(given)) continue;
-    const answer = knownPath(given);
+    const answer = knownPath(given, sessionOf(holder));
     if (!answer) askPath(given, holder);
     else if (answer.kind === "file") dressPathLink(link, given, answer, holder);
   }
@@ -7500,7 +7515,7 @@ function linkPaths(holder: HTMLElement): void {
     let at = 0;
     let made = false;
     for (const span of spans) {
-      const answer = knownPath(span.text);
+      const answer = knownPath(span.text, sessionOf(holder));
       if (!answer) {
         askPath(span.text, holder);
         continue;
@@ -7521,7 +7536,7 @@ function linkPaths(holder: HTMLElement): void {
 function linkPlaced(key: string): void {
   const element = elements.get(key);
   if (!element || pathContext.has(element)) return;
-  pathContext.set(element, { mention: true });
+  pathContext.set(element, { mention: true, session: filesSession });
   linkPaths(element);
 }
 
@@ -7822,7 +7837,7 @@ function drawMentions(): void {
 function anchorLink(anchor: HTMLAnchorElement, at: string): ChatLink | null {
   if (anchor.classList.contains("path-link")) {
     const given = anchor.dataset.given ?? "";
-    const answer = given ? pathAnswers.get(given)?.answer : null;
+    const answer = given ? pathAnswers.get(pathKey(given, anchor.dataset.session ?? null))?.answer : null;
     if (answer?.kind === "file" && answer.type !== "dir") {
       const folder = folderOf(answer.path);
       return {
@@ -8702,9 +8717,10 @@ const fileFrames = {
   },
 
   /** Where one path is, by the resolve route. A refusal of the token ends the asking. */
-  filesResolved(frame: { given: string; status?: number; document?: unknown }): void {
+  filesResolved(frame: { given: string; session?: string | null; status?: number; document?: unknown }): void {
+    const key = pathKey(frame.given, frame.session ?? null);
     pathsOut = Math.max(0, pathsOut - 1);
-    pathsAsked.delete(frame.given);
+    pathsAsked.delete(key);
     if (frame.status === 401 || frame.status === 403) {
       pathsRefused = true;
       pathQueue.length = 0;
@@ -8712,10 +8728,10 @@ const fileFrames = {
       return;
     }
     const answer = answerOf(frame.given, frame.document);
-    const holders = pathHolders.get(frame.given);
-    pathHolders.delete(frame.given);
+    const holders = pathHolders.get(key);
+    pathHolders.delete(key);
     if (answer) {
-      pathAnswers.set(frame.given, { answer, at: Date.now() });
+      pathAnswers.set(key, { answer, at: Date.now() });
       if (holders && answer.kind !== "none") relinkSoon(holders);
     }
     sendPathQuestions();
@@ -8751,8 +8767,12 @@ document.addEventListener("click", (event) => {
       showFile(openFile.root, link.dataset.inside, Number(link.dataset.line) || null);
       return;
     }
-    const answer = link.dataset.given ? pathAnswers.get(link.dataset.given)?.answer : null;
-    if (answer?.kind === "file") showFile(answer.root, answer.path, answer.line, entryOf(answer));
+    const answer = link.dataset.given
+      ? pathAnswers.get(pathKey(link.dataset.given, link.dataset.session ?? null))?.answer : null;
+    if (answer?.kind === "file" && answer.root === "scratch" && answer.session !== filesSession) {
+      // The Files view shows the scratchpad of the followed session only (see openSent).
+      showPathMenu(event.clientX, event.clientY, link.dataset.given!);
+    } else if (answer?.kind === "file") showFile(answer.root, answer.path, answer.line, entryOf(answer));
     else if (answer?.kind === "outside") showPathMenu(event.clientX, event.clientY, answer.path);
     return;
   }
@@ -9300,6 +9320,12 @@ function drawReader(turns: Turn[], replies: Reply[]): void {
     outline.push(row);
     return element;
   }));
+  // A path in a reply is placed against the scratchpad of the session read (KYO-998).
+  for (const element of readerElements.values()) {
+    if (pathContext.has(element)) continue;
+    pathContext.set(element, { mention: false, session: readerSession });
+    linkPaths(element);
+  }
   placeReaderSent(turns, replies);
   if (!items.length) historyReader.append(historyNote("This session holds no prompt or reply."));
   document.getElementById("history-outline")!.replaceChildren(...outline);

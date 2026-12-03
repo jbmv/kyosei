@@ -7,9 +7,11 @@ Under ``/v1/projects/{project}/``, all GET and all read-only:
   size and media type. The whole directory is listed, however many entries it holds;
 - ``files/{root}/blob/{relpath}`` -- one file's bytes with its media type and an ``ETag``;
   ``If-None-Match`` naming that tag is answered 304 with no body;
-- ``files/resolve?path=<text>`` -- a path as an agent writes one, absolute or relative to
-  either repository and with or without a ``:line`` suffix, resolved to the root and relative
-  path that hold it, or the answer that no root does;
+- ``files/resolve?path=<text>[&session=<id>]`` -- a path as an agent writes one, absolute or
+  relative to either repository and with or without a ``:line`` suffix, resolved to the root
+  and relative path that hold it, or the answer that no root does; with a session, an absolute
+  path under that session's recorded scratchpad directory is placed in its ``scratch`` root
+  (KYO-998);
 - ``files/search?q=<text>[&root=<root>]`` -- the files of ``code`` and ``store`` whose path
   holds the text and the lines of them that do (KYO-814);
 - ``files/recent`` -- GET lists, and POST ``{"root", "path"}`` records, the files opened in
@@ -722,9 +724,12 @@ def _held(root: Root, relpath: str) -> dict[str, Any] | None:
         return {"name": "", "path": "", "type": "dir"}
     try:
         segments = _check_text(root, relpath)
-        _real, real_rel = _real_inside(root, relpath, segments)
+        real, real_rel = _real_inside(root, relpath, segments)
     except Refusal:
         return None
+    if not root.git:
+        # A scratchpad is not a repository: what is on disk inside it is what it holds.
+        return _entry(root, relpath, directory=real.is_dir())
     shown = _git_shows(root, relpath)
     if relpath in shown:
         if real_rel != relpath and real_rel not in _git_shows(root, real_rel):
@@ -735,12 +740,19 @@ def _held(root: Root, relpath: str) -> dict[str, Any] | None:
     return None
 
 
-def resolve(paths: serve_files.ProjectPaths, given: str) -> dict[str, Any]:
+def resolve(
+    paths: serve_files.ProjectPaths, given: str, session: str | None = None
+) -> dict[str, Any]:
     """Where a path written in prose is: its root, relative path and line, or nowhere.
 
     The text is tried whole first, so a file whose name ends in ``:12`` is found, and then
     without a ``:line`` suffix. ``~/`` is the home of the account the server runs as. A
     relative path is tried against the code root and then the store root.
+
+    With ``session``, an absolute path written under the scratchpad directory that session
+    recorded is placed in the ``scratch`` root of that session, by the text of the path as
+    the sent-file placement does (KYO-993, KYO-998); nothing is read at a path outside every
+    root. A session with no usable recorded directory adds no root.
     """
     if "\x00" in given or not given.strip() or len(given) > MAX_RESOLVE_CHARS:
         raise Refusal(
@@ -755,6 +767,12 @@ def resolve(paths: serve_files.ProjectPaths, given: str) -> dict[str, Any]:
     if suffixed:
         forms.append((suffixed.group("path"), int(suffixed.group("line"))))
     roots = served_roots(paths)
+    scratch: Root | None = None
+    if session is not None:
+        try:
+            scratch = _scratch_root(paths, session)
+        except Refusal:
+            scratch = None
     inside_a_root = False
     for form, line in forms:
         written = os.path.expanduser(form) if form.startswith("~/") else form
@@ -770,6 +788,20 @@ def resolve(paths: serve_files.ProjectPaths, given: str) -> dict[str, Any]:
                         "given": given,
                         "found": True,
                         "root": root.name,
+                        "line": line,
+                        **entry,
+                    }
+        if scratch is not None and written.startswith("/"):
+            for relpath in _candidates(scratch, written):
+                inside_a_root = True
+                entry = _held(scratch, relpath)
+                if entry is not None:
+                    return {
+                        "ok": True,
+                        "given": given,
+                        "found": True,
+                        "root": scratch.name,
+                        "session": session,
                         "line": line,
                         **entry,
                     }
@@ -1211,15 +1243,16 @@ def respond(
         if len(rest) != 1:
             raise not_served(rest)
         given = [value for key, value, _bare in query_pairs if key == "path"]
-        if len(given) != 1 or len(query_pairs) != 1:
+        sessions = [value for key, value, _bare in query_pairs if key == "session"]
+        if len(given) != 1 or len(sessions) > 1 or len(query_pairs) != len(given) + len(sessions):
             raise Refusal(
                 400,
-                f"the resolve route takes exactly one query, ?path=<text>: GET "
+                f"the resolve route takes ?path=<text> and optionally &session=<id>: GET "
                 f"{ROUTE}/{RESOLVE}?path=src/main.py:12",
                 reason="bad-request",
             )
         paths = serve_files.project_paths(root_of(), environ)
-        return 200, resolve(paths, given[0]), None, {}
+        return 200, resolve(paths, given[0], sessions[0] if sessions else None), None, {}
     if not rest:
         _no_query(query_pairs, f"`{ROUTE}`")
         return 200, roots_document(serve_files.project_paths(root_of(), environ)), None, {}
