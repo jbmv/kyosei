@@ -84,7 +84,7 @@ private final class TokenServe: @unchecked Sendable {
 
     private func answer(_ connection: NWConnection, _ path: String, admitted: Bool) {
         var head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
-        var body = #"{"ok": true, "sessions": []}"#
+        var body = #"{"ok": true, "sessions": [], "projects": []}"#
         if !admitted {
             head =
                 "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\n"
@@ -120,6 +120,7 @@ private let sessions = "/v1/projects/p/sessions"
 private let everyRead = [
     sessions,
     sessions,
+    "/v1/live-sessions",
     "\(sessions)/s/subagents/a1",
     "\(sessions)/s/changes",
     "\(sessions)/s/images/t1/0",
@@ -136,6 +137,7 @@ private func readEverything(_ client: ServeClient) async -> [Error] {
     }
     await attempt { _ = try await client.sessions(project: "p") }
     await attempt { _ = try await client.sessionsData(project: "p") }
+    await attempt { _ = try await client.liveSessions() }  // KYO-1002
     await attempt { _ = try await client.subagent(project: "p", session: "s", agent: "a1") }
     await attempt { _ = try await client.changes(project: "p", session: "s") }
     await attempt { _ = try await client.image(project: "p", session: "s", turn: "t1", index: 0) }

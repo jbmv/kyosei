@@ -127,6 +127,7 @@ describe.
 - apps/apple/Sources/KyoseiMac/SessionFeed.swift#sendProjects
 - apps/apple/Sources/KyoseiMac/SessionFeed.swift#projects
 - apps/apple/Sources/KyoseiMac/SessionFeed.swift#readProjects
+- apps/apple/Sources/KyoseiMac/SessionFeed.swift#readLiveSessions
 - apps/apple/Sources/KyoseiMac/SessionFeed.swift#followProjects
 - apps/apple/Sources/KyoseiMac/SessionFeed.swift#verifyProject
 - apps/apple/web/src/projects.ts
@@ -144,9 +145,12 @@ names it and lists every project the server serves (`GET /v1/projects`); a proje
 cannot be opened is listed with the server's reason and cannot be chosen. Choosing a project
 turns the window to it: the chat, the side panel, Records, Files and the status bar are then
 that project's. After the dropdown the bar holds a link for each project that has a live session
-in a pane, which turns the window to that project and follows that session. The server has no
-route that lists live sessions across projects, so the app reads each project's session list
-every five seconds, and the list of projects every thirty and whenever the dropdown is opened.
+in a pane, which turns the window to that project and follows that session. The app reads the
+live sessions of every project in one request every five seconds (`GET /v1/live-sessions`,
+KYO-1002), and the list of projects every thirty and whenever the dropdown is opened. A server
+started before that route existed answers it 404; the app then reads each project's session
+list in turn, as it did before, and asks for the route again when it next reads the list of
+projects.
 
 The app opens on the project it last showed. On a first run, or when the server no longer
 lists that project, it shows the list of projects in place of the chat. The logic is in

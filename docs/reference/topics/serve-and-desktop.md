@@ -314,6 +314,7 @@ because that format is not a published interface and changes between releases.
 | Route | Answers |
 |---|---|
 | `GET /v1/projects/<name>/sessions` | the recent sessions, newest first and live sessions first |
+| `GET /v1/live-sessions` | the live sessions of every project the server serves, in one answer (KYO-1002) |
 | `GET /v1/projects/<name>/sessions/<id>/turns[?cursor=...]` | the session's transcript objects |
 | `GET /v1/projects/<name>/sessions/<id>/screen` | what the pane shows now, classified and as text |
 | `GET /v1/projects/<name>/sessions/<id>/images/<turn>/<index>` | one image the person sent, as its own bytes |
@@ -345,6 +346,23 @@ or `null` with no screen. `agents` are the session's own agents, and `nested` co
 agents those agents started, which the terminal draws under them and which are not counted
 among the session's. An ended session is listed without being opened, so the list reads
 a pane only for a session marked running, once each per request.
+
+**The live sessions of every project (KYO-1002).** `GET /v1/live-sessions` is
+`{"ok", "registry", "projects": [...]}`, one entry for each project of the registry, in its
+order. An entry is `{"name", "sessions", "problem", "status"}`: `sessions` holds the
+project's live sessions, each row as the project's own list gives it, and `problem` is that
+list's `problem`. A project whose sessions cannot be read has `sessions: null`, and `status`,
+`problem` and any further field (`reason`, `setting`) are those of the refusal its own list
+route gives: 403 with `setting` for a project that has not opted in, 409 with
+`reason: "store-unopenable"` for a store that cannot be opened, 409 for two registry entries
+of one name. One such project leaves the others answered. Ended sessions are passed over
+before their rows are made, so the route reads no title and no pane for them. It takes no
+query, and needs a device token as the other session routes do; without one it refuses with
+401 before any project is read.
+
+A client that shows each project's live sessions, as the Mac app's project menu does, reads
+this one route where it read every project's list in turn. The per-project list is
+unchanged, and an app built before the route existed goes on reading it.
 
 **Turns.** `{"ok", "session_id", "cursor", "reset", "readable", "why", "facts", "turns",
 "replies", "tool_calls", "subagents", "command_outputs", "deliveries"}`. Each list holds one entry per

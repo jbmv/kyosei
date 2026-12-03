@@ -2502,3 +2502,103 @@ def test_a_store_that_cannot_be_opened_is_refused_with_the_reason_projects_state
     link.unlink()
     moved.rename(config)
     assert bed.get(SESSIONS)[0] == 200
+
+
+# ------------------------------------- KYO-1002: the live sessions of every project at once
+
+LIVE = "/v1/live-sessions"
+
+
+def _quiet_project(tmp_path: Path) -> Path:
+    """A second project, initialised and never opted in to reading transcripts."""
+    root = tmp_path / "quiet"
+    result = invoke(["init", str(root), "--in-repo", "--prefix", "QUI"])
+    assert result.code == 0, result
+    return root
+
+
+def test_one_request_lists_each_projects_live_sessions_as_its_own_list_gives_them(
+    bed: Bed,
+) -> None:
+    document = json_body(bed.get(LIVE))
+    assert document["ok"] is True
+    [entry] = document["projects"]
+    assert entry["name"] == serve.project_name(str(bed.project))
+    assert entry["status"] == 200 and entry["problem"] is None
+    # The live session, and neither the ended one nor the one whose process is gone.
+    assert [row["session_id"] for row in entry["sessions"]] == [OLD]
+    listed = next(
+        row for row in json_body(bed.get(SESSIONS))["sessions"] if row["session_id"] == OLD
+    )
+    assert entry["sessions"][0] == listed
+
+
+def test_a_project_that_cannot_be_read_is_listed_with_its_refusal_and_the_rest_answered(
+    bed: Bed, store_home: Path, tmp_path: Path
+) -> None:
+    quiet = _quiet_project(tmp_path)
+    linked = tmp_path / "linked"  # a link naming no store (KYO-1003)
+    linked.mkdir()
+    (linked / ".kyosei").write_text(f"store: {tmp_path / 'no-such-store'}\n", encoding="utf-8")
+    nowhere = tmp_path / "not-a-project"
+    nowhere.mkdir()
+    roots = (bed.project, quiet, linked, nowhere)
+    register(store_home, *roots)
+    entries = json_body(bed.get(LIVE))["projects"]
+    assert [entry["name"] for entry in entries] == [serve.project_name(str(r)) for r in roots]
+    served, unopted, unopenable, unconfigured = entries
+    assert [row["session_id"] for row in served["sessions"]] == [OLD]
+
+    # Each refusal is the one the project's own list route gives, word for word.
+    for entry, root in ((unopted, quiet), (unopenable, linked), (unconfigured, nowhere)):
+        status, _, body = bed.get(f"/v1/projects/{serve.project_name(str(root))}/sessions")
+        refused = body_json(body)
+        assert entry["sessions"] is None
+        assert (entry["status"], entry["problem"]) == (status, refused["error"])
+    assert unopted["status"] == 403 and unopted["setting"] == "read_transcripts"
+    assert unopenable["status"] == 409 and unopenable["reason"] == "store-unopenable"
+    assert unconfigured["status"] == 500 and "is not a Kyosei project" in unconfigured["problem"]
+
+    opt_in_transcripts(quiet)  # the remedy the first refusal names
+    unopted = json_body(bed.get(LIVE))["projects"][1]
+    assert unopted["status"] == 200 and unopted["sessions"] == []
+
+
+def test_two_projects_of_one_name_are_each_listed_with_the_refusal_naming_both(
+    bed: Bed, store_home: Path
+) -> None:
+    register(store_home, bed.project, bed.project)
+    entries = json_body(bed.get(LIVE))["projects"]
+    assert len(entries) == 2
+    for entry in entries:
+        assert entry["status"] == 409 and entry["sessions"] is None
+        assert "two registry entries" in entry["problem"]
+    register(store_home, bed.project)  # the remedy: remove one of them
+    assert json_body(bed.get(LIVE))["projects"][0]["status"] == 200
+
+
+def test_the_live_sessions_route_needs_a_device_token_and_reads_nothing_without_one(
+    bed: Bed,
+) -> None:
+    before = bed.pane_reads()
+    status, _, body = bed.client.request(LIVE)
+    assert status == 401, body
+    assert bed.pane_reads() == before
+    assert bed.get(LIVE)[0] == 200
+
+
+def test_the_live_sessions_route_answers_get_only_and_takes_no_query(bed: Bed) -> None:
+    status, headers, _ = bed.client.request(
+        LIVE, method="POST", headers={**bed.client.reader, "Content-Type": "application/json"},
+        body=b"{}",
+    )
+    assert status == 405 and headers["Allow"] == "GET"
+    status, _, body = bed.get(f"{LIVE}?project=proj")
+    assert status == 400 and "?project" in body_json(body)["error"]
+    assert bed.get(LIVE)[0] == 200  # the remedy the refusal names: drop the query
+
+
+def test_a_read_of_the_live_sessions_is_not_logged(bed: Bed) -> None:
+    """KYO-1004: a read that succeeded has no line; the clients poll this one."""
+    assert bed.get(LIVE)[0] == 200
+    assert LIVE not in bed.server.log_stream.stream.getvalue()

@@ -60,6 +60,13 @@ reading transcripts. Each needs a valid device token of any permission (KYO-791)
 routes above do not. This module only routes them;
 :mod:`kyosei.serve_sessions` holds the rest.
 
+THE LIVE SESSIONS OF EVERY PROJECT (KYO-1002). ``/v1/live-sessions`` (GET) lists, for each
+project of the registry in its order, the sessions a process runs on, each row as that
+project's ``sessions`` route gives it, and a project whose sessions cannot be read is listed
+with the refusal its own route would have given. A client that showed each project's live
+sessions read every project's list in turn every few seconds; this is one request in their
+place. It needs a device token of any permission, as the session routes do.
+
 THE SEND ROUTES (KYO-699). ``sessions/{id}/send``, ``.../slash`` and ``.../interrupt`` (POST)
 change a session, each after reading its screen. They are off until the machine's owner sets
 ``serve_send: true`` in ``$KYOSEI_HOME/settings.yml``, need a device token holding the send
@@ -126,6 +133,7 @@ Not here, and deliberately not stubbed: the registry's writer (``kyo projects``,
 
 from __future__ import annotations
 
+import collections
 import contextlib
 import io
 import ipaddress
@@ -357,6 +365,9 @@ HISTORY_ROUTE = "history"
 PROJECT_CONFIG_ROUTE = "config"
 PROJECT_AGENT_TYPES_ROUTE = "agent-types"
 SETTINGS_ROUTE = "settings"
+
+#: KYO-1002: ``live-sessions`` (GET), the live sessions of every project served.
+LIVE_SESSIONS_ROUTE = "live-sessions"
 
 #: KYO-689: what follows ``sessions/{id}/``. Every session route answers GET only.
 SESSION_ROUTES = ("turns", "events", "screen", "changes")
@@ -886,6 +897,14 @@ class ServeHandler(BaseHTTPRequestHandler):
         if segments[:1] != ["v1"]:
             raise _no_route(method, split.path)
         rest = segments[1:]
+        if rest == [LIVE_SESSIONS_ROUTE]:
+            if method != "GET":
+                raise Refusal(
+                    405,
+                    f"{method} {split.path} is not served: this route answers GET",
+                    headers={"Allow": "GET"},
+                )
+            return self._live_sessions(split.query)
         if rest in (["version"], ["projects"], [SETTINGS_ROUTE]) or (
             len(rest) >= 4 and rest[0] == "projects" and rest[2] == "cmd"
         ):
@@ -1209,6 +1228,43 @@ class ServeHandler(BaseHTTPRequestHandler):
         )
         self._session_events(project, session_id, given)
         return None
+
+    def _live_sessions(self, query: str) -> tuple:
+        """``GET /v1/live-sessions``: each project's live sessions, in one answer (KYO-1002).
+
+        The device token is checked before any project is read, as :meth:`_session_route`
+        checks it (KYO-791). A project whose sessions cannot be read is listed with the
+        status, sentence and fields of the refusal its own ``sessions`` route would give, so
+        that one such project leaves the others answered.
+        """
+        from . import serve_send, serve_sessions
+
+        serve_send.require_reader(self.server.environ, self.headers.get("Authorization"))
+        for key, _value, _bare in _query_pairs(query):
+            raise Refusal(400, f"?{key} is not a query {API_PREFIX}/live-sessions takes; drop it")
+        projects = self.server.projects()
+        names = collections.Counter(project.name for project in projects)
+        listed = []
+        for project in projects:
+            entry: dict = {"name": project.name}
+            try:
+                if names[project.name] > 1:
+                    self.server.project(project.name)  # the refusal naming both roots
+                entry.update(
+                    serve_sessions.ProjectSessions(project.root, self.server.environ).live()
+                )
+                entry["status"] = 200
+            except Refusal as refusal:
+                entry.update(
+                    {"sessions": None, "problem": str(refusal), "status": refusal.status}
+                )
+                entry.update(refusal.extra)
+            except (KyoseiError, OSError) as exc:
+                entry.update({"sessions": None, "problem": str(exc), "status": 500})
+            listed.append(entry)
+        return 200, _json_bytes(
+            {"ok": True, "registry": str(registry_path(self.server.environ)), "projects": listed}
+        )
 
     def _search(self, name: str, query: str) -> tuple:
         """The search of what was said in a project's sessions (KYO-812).
