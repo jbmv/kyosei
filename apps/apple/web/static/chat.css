@@ -1340,6 +1340,11 @@ body.view-history #menu-panel { display: flex; flex-direction: column; overflow:
 #history-side .rec-empty { padding: 3px 8px; font-size: 12.5px; }
 #history-recent { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 #history-sessions { flex: 0 1 auto; max-height: 40%; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+/* KYO-995: the landing page's own list of sessions, the drawer's rows; the docked drawer shows them. */
+#history-landing > h4 { margin: 20px 0 6px; color: var(--muted); font-size: 11.5px; font-weight: 600; letter-spacing: 0.02em; }
+#history-landing .mention-row { padding: 4px 8px; border-radius: 6px; font-size: 13.5px; line-height: 1.3; cursor: default; }
+#history-landing .rec-empty { padding: 4px 8px; font-size: 13px; }
+body.dock-left #history-landing, #history-landing[hidden] { display: none; }
 /* Results grouped by session (KYO-836): a box per session, folded until opened. */
 .history-group { margin: 0 0 12px; border: 1px solid var(--line); border-radius: 12px; }
 .history-group-head { display: flex; align-items: baseline; gap: 8px; width: 100%; padding: 10px 14px; border: 0; background: none; color: var(--text); font: inherit; text-align: left; cursor: default; }

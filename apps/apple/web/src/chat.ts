@@ -8730,6 +8730,11 @@ function groupBox(session: string, items: { found: Found; index: number }[]): HT
   return box;
 }
 
+/** KYO-995: the sessions are the landing page's content only while nothing is searched for. */
+function showHistoryLanding(): void {
+  document.getElementById("history-landing")!.hidden = historyFound.length > 0 || historyText.trim() !== "";
+}
+
 function drawHistory(): void {
   const rows: HTMLElement[] = groupBySession(historyFound).map(({ session, items }) => groupBox(session, items));
   const asked = searchQuery(historyText, historyRoles, null) !== null;
@@ -8738,6 +8743,7 @@ function drawHistory(): void {
   else if (asked && !historyFound.length) rows.push(historyNote("Nothing said in this project holds it."));
   else if (!asked && historyText.trim()) rows.push(historyNote("Type two letters or more, with You or Claude on."));
   historyResults.replaceChildren(...rows);
+  showHistoryLanding();
   const more = document.getElementById("history-more")!;
   more.hidden = !historyCursor || historyWaiting;
   if (current(readerPlaces) === null) {
@@ -8969,8 +8975,8 @@ function drawAttachments(): void {
   setKind("history-attachments", rows);
 }
 
-/** The project's sessions in the History side bar, newest first, each opening in the reader. */
-function drawHistorySessions(): void {
+/** The project's sessions, newest first, each opening in the reader: one row per session. */
+function historySessionRows(): HTMLElement[] {
   const sessions = [...(menu?.sessions.sessions ?? [])]
     .sort((a, b) => (a.first_seen < b.first_seen ? 1 : a.first_seen > b.first_seen ? -1 : 0));
   const rows = sessions.map((row) => {
@@ -8982,7 +8988,17 @@ function drawHistorySessions(): void {
     if (row.live) item.classList.add("live");
     return item;
   });
-  fill(document.getElementById("history-sessions")!, rows.length ? rows : [emptyRow("No session yet.")]);
+  return rows.length ? rows : [emptyRow("No session yet.")];
+}
+
+/**
+ * The sessions in the History side bar and, below the search, on the landing page (KYO-995).
+ * Both are filled from the same rows; the landing's copy is hidden by CSS while the drawer
+ * is docked open (`body.dock-left`), where the side bar already shows the list.
+ */
+function drawHistorySessions(): void {
+  fill(document.getElementById("history-sessions")!, historySessionRows());
+  fill(document.getElementById("history-landing-sessions")!, historySessionRows());
 }
 
 /**
@@ -9028,6 +9044,7 @@ document.getElementById("history-outline")!.addEventListener("click", (event) =>
 
 historyField.addEventListener("input", () => {
   historyText = historyField.value;
+  showHistoryLanding();
   window.clearTimeout(historyTimer);
   historyTimer = window.setTimeout(() => askHistory(), 300);
 });
