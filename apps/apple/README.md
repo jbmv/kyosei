@@ -1281,9 +1281,9 @@ added the script:
 |---|---|
 | Disk | The clone took no measurable space (`df` on the volume rose by 20 KB). `setup` added 486 MB. After the first run the volume's used space had risen by 5.4 GB from before the clone, and after the second by 4.6 GB; inside the guest the checkout with its builds is 408 MB and uv's Python and cache 117 MB, and the rest is the guest's own system writing to its disk. A run's results folder is about 10 MB |
 | First run | 402 s in all, from a stopped guest with nothing built: 379 s from the guest answering, of which the harness's pytest run took 320 s |
-| Later run | 345 s in all, from a stopped guest: 326 s from the guest answering, of which pytest took 294 s |
-| The Mac's screen | In both runs no process of Tart or of the guest was in front in about 3,000 samples, with the screen unlocked; in the guest the harness's own judgement found no process of the run in front |
-| Results | 49 of 51 tests passed in the first run and 50 in the second. Scenario C's fast quit failed in both (the server held no draft after the quit), and scenario L's restart failed once (tmux 3.8 in the guest answered "server exited unexpectedly", which `kyo serve` did not read as no server). Both passed in a run on the Mac the same hour; neither difference has been explained |
+| Later runs | 345 s in all from a stopped guest (326 s from the guest answering, of which pytest took 294 s), and 327 s with the guest left running by the run before (pytest 308 s) |
+| The Mac's screen | In each run no process of Tart or of the guest was in front in about 3,000 samples, with the screen unlocked; in the guest the harness's own judgement found no process of the run in front |
+| Results | Of 51 tests, 49 passed in the first run, 50 in the second and 51 in the third. Scenario C's fast quit failed in the first two (the server held no draft after the quit), and scenario L failed in the first (a start answered 502, because tmux 3.8 in the guest said "server exited unexpectedly", which `kyo serve` does not read as no server). A run on the Mac in the same hour passed both; neither failure has been explained |
 
 **What a guest allows that the Mac's run does not**, from trials on the same day that are not
 yet scenarios. In the guest, the check build started with `KYOSEI_CHECK_ACTIVATE` did not become
