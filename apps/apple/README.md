@@ -754,6 +754,12 @@ when one follows the path after a colon. The words asked about are absolute path
 they are. The logic is in `web/src/files.ts`. All of this needs the device token to hold the
 `files` permission. Without it the view shows the server's refusal and no path is a link.
 
+A path under the scratchpad directory a session recorded is asked about with that session, which
+is the followed one in the chat and the one being read in History, so that the server places it
+in that session's Scratch root and a client on another machine reads it through the server. In
+the chat the link opens in Files; in History, where the session read is usually not the followed
+one, it offers the path to copy, since the Files view shows the followed session's scratchpad.
+
 In the Files view the page shows its own menu on a right-click and never WebKit's, except in the
 search field (KYO-973). A row of the tree or of a list, and a location, offers Copy path and
 Reveal in Finder for the path it stands for; the open file's page offers Anchor with Reveal in

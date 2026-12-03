@@ -1853,14 +1853,18 @@ final class SessionFeed {
             }
         case "resolve":
             guard let given = body["given"] as? String else { return }
+            // The session the text is in, so that a path under its scratchpad is placed (KYO-998).
+            let session = body["session"] as? String
             Task {
+                var query = [(name: "path", value: given)]
+                if let session { query.append((name: "session", value: session)) }
                 let reply = try? await client.files(
-                    project: project, segments: ["resolve"], query: [(name: "path", value: given)],
-                    token: token)
+                    project: project, segments: ["resolve"], query: query, token: token)
                 guard project == self.project else { return }
                 send(
                     "filesResolved",
-                    #"{"given": \#(quoted(given)), "status": \#(reply?.status ?? 0), "document": "#
+                    #"{"given": \#(quoted(given)), "session": \#(quoted(session)), "#
+                        + #""status": \#(reply?.status ?? 0), "document": "#
                         + #"\#(filesDocument(reply)), "error": \#(filesProblem(reply))}"#)
             }
         case "search":

@@ -388,11 +388,22 @@ export type Answer =
     kind: "file"; root: string; path: string; line: number | null; name: string;
     /** `file`, `dir` or `symlink`. */
     type: string; media_type?: string; text?: boolean; size?: number;
+    /** The session whose scratchpad holds it, for the `scratch` root (KYO-998). */
+    session?: string | null;
   }
   /** An absolute path outside every root the server serves. */
   | { kind: "outside"; path: string; line: number | null }
   /** No root holds it. */
   | { kind: "none" };
+
+/**
+ * The key a path's answer is kept by. A path under a session's scratchpad is placed only
+ * when the server is told the session the text is in, so the same text asked for two
+ * sessions is two questions (KYO-998).
+ */
+export function pathKey(given: string, session: string | null): string {
+  return session ? `${session}\u0000${given}` : given;
+}
 
 /** The answer in a `files/resolve` document, or null when the document is not one. */
 export function answerOf(given: string, document: unknown): Answer | null {
@@ -407,6 +418,7 @@ export function answerOf(given: string, document: unknown): Answer | null {
       media_type: typeof doc.media_type === "string" ? doc.media_type : undefined,
       text: typeof doc.text === "boolean" ? doc.text : undefined,
       size: typeof doc.size === "number" ? doc.size : undefined,
+      ...(typeof doc.session === "string" ? { session: doc.session } : {}),
     };
   }
   // A file inside a root that git does not show (build output) is not served either, and is

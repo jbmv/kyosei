@@ -1863,7 +1863,10 @@ GET /v1/projects/<name>/files/<root>/tree[/<path>]     one directory's entries
 GET /v1/projects/<name>/files/<root>/blob/<path>       one file's bytes
 GET /v1/projects/<name>/files/scratch/<session>/tree[/<path>]   a session's scratchpad, a directory
 GET /v1/projects/<name>/files/scratch/<session>/blob/<path>     and one of its files
-GET /v1/projects/<name>/files/resolve?path=<text>      where a path written in prose is
+GET /v1/projects/<name>/files/resolve?path=<text>[&session=<id>]   where a path written in prose is;
+                                                       with a session, an absolute path under its
+                                                       recorded scratchpad directory is placed in
+                                                       its scratch root
 GET /v1/projects/<name>/files/search?q=<text>[&root=<root>]   files whose path or lines hold the text
 GET /v1/projects/<name>/files/recent                   the files opened in the app, newest first
 POST /v1/projects/<name>/files/recent                  record one: {"root": "code", "path": "src/a.py"}

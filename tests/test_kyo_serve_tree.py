@@ -786,3 +786,57 @@ def test_an_ignored_file_inside_a_root_resolves_as_not_shown_and_is_not_served(
     assert resolved(files, str(files.code / "build" / "absent.txt"))["reason"] == "not-found"
     # And a relative path that git does not show stays not found, whatever is on disk.
     assert resolved(files, "build/out.txt")["reason"] == "not-found"
+
+
+# ------------------------------------- KYO-998: a path written under a session's scratchpad
+
+
+def resolved_in(files: Served, text: str, session: str | None) -> dict:
+    query = "resolve?path=" + urllib.parse.quote(text, safe="")
+    if session is not None:
+        query += "&session=" + urllib.parse.quote(session, safe="")
+    status, document = files.json(query)
+    assert status == 200, document
+    return document
+
+
+def test_a_path_under_the_sessions_scratchpad_resolves_to_its_scratch_root(
+    files: Served, tmp_path: Path
+) -> None:
+    pad = tmp_path / "scratchpad" / SESSION
+    shot = write(pad, "shots/after.png", PNG)
+    record_session(files, SESSION, pad)
+
+    found = resolved_in(files, str(shot), SESSION)
+    assert found["found"] is True
+    assert (found["root"], found["path"], found["session"]) == (
+        "scratch",
+        "shots/after.png",
+        SESSION,
+    )
+    status, _, body = files.get(f"scratch/{found['session']}/blob/{found['path']}")
+    assert status == 200 and body == PNG
+    # The same text without the session of the reply is answered as it was.
+    assert resolved_in(files, str(shot), None)["reason"] == "outside-every-root"
+    # Another session, with no directory of its own, does not reach this one's files.
+    record_session(files, "other-session", None)
+    assert resolved_in(files, str(shot), "other-session")["reason"] == "outside-every-root"
+    assert resolved_in(files, f"{shot}:3", SESSION)["line"] == 3
+
+
+def test_a_path_under_no_served_root_is_answered_as_before_with_a_session(
+    files: Served, tmp_path: Path
+) -> None:
+    pad = tmp_path / "scratchpad" / SESSION
+    write(pad, "inside.txt", b"x")
+    record_session(files, SESSION, pad)
+    outside = tmp_path / "elsewhere" / "secret.txt"
+    write(outside.parent, "secret.txt", b"x")
+
+    answer = resolved_in(files, str(outside), SESSION)
+    assert answer["found"] is False and answer["reason"] == "outside-every-root"
+    # A relative path is not tried against a scratchpad.
+    assert resolved_in(files, "inside.txt", SESSION)["found"] is False
+    # A link out of the scratchpad is not followed.
+    (pad / "leak").symlink_to(outside)
+    assert resolved_in(files, str(pad / "leak"), SESSION)["found"] is False
