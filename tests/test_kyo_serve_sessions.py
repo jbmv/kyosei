@@ -2405,17 +2405,19 @@ def test_the_search_route_pages_and_refuses_what_it_does_not_take(bed: Bed) -> N
 
 
 def test_the_request_log_does_not_hold_the_phrase_searched_for(bed: Bed) -> None:
-    assert bed.get(search_route("a fixed structure"))[0] == 200
-    assert bed.get(f"{SESSIONS}/{OLD}/turns?cursor=")[0] in (200, 400)
+    # A search that succeeded has no line (KYO-1004), so the phrase is searched with a
+    # limit the route refuses, which is logged.
+    assert bed.get(search_route("a fixed structure") + "&limit=1000")[0] == 400
+    assert bed.get(f"{SESSIONS}/{OLD}/turns?cursor=zzz")[0] == 400
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
         written = bed.server.log_stream.stream.getvalue()
         if f"{SESSIONS}/{OLD}/turns" in written:
             break
         time.sleep(0.02)
-    assert f'"GET {SEARCH}?[not logged] HTTP/1.1" 200' in written, written
+    assert f'"GET {SEARCH}?[not logged] HTTP/1.1" 400' in written, written
     assert "fixed" not in written and "structure" not in written
-    assert f"{SESSIONS}/{OLD}/turns?cursor=" in written  # another route's query is logged
+    assert f"{SESSIONS}/{OLD}/turns?cursor=zzz" in written  # another route's query is logged
 
 
 def test_a_session_sessions_json_dropped_is_served_from_the_archive_and_searched(
@@ -2443,3 +2445,33 @@ def test_a_session_sessions_json_dropped_is_served_from_the_archive_and_searched
     # A session in none of the project's files is still refused, whatever Claude Code holds.
     shutil.copyfile(OLD_FILE, bed.transcripts / f"{ELSEWHERE}.jsonl")
     assert bed.get(f"{SESSIONS}/{ELSEWHERE}/turns")[0] == 404
+
+
+# ------------------------------------ KYO-1003: a project whose store cannot be opened
+
+
+def test_a_store_that_cannot_be_opened_is_refused_with_the_reason_projects_states(
+    bed: Bed,
+) -> None:
+    # A .kyosei link naming no store: resolve_layout raised KyoseiError out of the
+    # constructor and the client read "Remote end closed connection without response".
+    link = bed.project / ".kyosei"
+    config = bed.project / "kyosei"
+    moved = bed.project.parent / "kyosei-moved"
+    config.rename(moved)
+    link.write_text(f"store: {bed.project.parent / 'no-such-store'}\n", encoding="utf-8")
+    listed = body_json(bed.get("/v1/projects")[2])["projects"]
+    problem = next(row["problem"] for row in listed if row["root"] == str(bed.project))
+    assert problem
+
+    for route in (SESSIONS, f"{SESSIONS}/{OLD}/turns", f"{BASE}/search?q=x"):
+        status, _, body = bed.get(route)
+        document = body_json(body)
+        assert status == 409, (route, body)
+        assert document["ok"] is False and document["reason"] == "store-unopenable"
+        assert problem in document["error"], (problem, document)
+
+    # The remedy the refusal names -- a link that names the store -- clears it.
+    link.unlink()
+    moved.rename(config)
+    assert bed.get(SESSIONS)[0] == 200

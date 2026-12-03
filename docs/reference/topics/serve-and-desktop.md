@@ -197,6 +197,14 @@ UTC, as `2026-11-10T17:53:59.653Z`; a traceback follows the dated line that name
 raised it. To change a flag, run `--install --apply` again with
 the new flags. Windows is not supported, and `--install` there says so.
 
+**What the log holds (KYO-1004).** `kyo serve` writes one line for each request that changes
+something (any method other than `GET` and `HEAD`) and for each request answered with a status
+of 400 or more, and a traceback for an error it did not expect. A `GET` or `HEAD` that
+succeeded is not logged: clients poll the session list and the other read routes, and a line
+for each grew one log to 925 MB. `kyo serve` does not rotate the file, which under `--install`
+belongs to the launch agent; the bound is that its growth follows the requests that change
+something and the errors.
+
 **Restart it after every upgrade.** A running server keeps serving the build it started
 as. An upgrade replaces the `kyo` on disk under it: `make install-tool`, `uv tool
 install --force .` or `uv tool upgrade kyosei` (the Mac app ships no `kyo`, so replacing

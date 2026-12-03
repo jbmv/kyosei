@@ -753,7 +753,15 @@ class ProjectSessions:
     def __init__(self, root: str, environ: dict[str, str]) -> None:
         self.root = root
         self.environ = environ
-        self.paths: ProjectPaths = project_paths(root, environ)
+        try:
+            self.paths: ProjectPaths = project_paths(root, environ)
+        except KyoseiError as exc:
+            # The reason GET /v1/projects gives as this project's `problem` (KYO-1003): a
+            # link that names no store, or one this build cannot place. Raised bare, it
+            # closed the connection without an answer.
+            raise Refusal(
+                409, f"this project's store cannot be opened: {exc}", reason="store-unopenable"
+            ) from exc
         self.config: Config = _config_of(self.paths)
         if not transcripts_opted_in(self.config):
             raise Refusal(403, session_layer.NOT_OPTED_IN, setting=READ_TRANSCRIPTS_KEY)
