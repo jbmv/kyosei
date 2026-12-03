@@ -13,11 +13,13 @@ WHO. A device token holding the ``send`` permission, as for the session's draft,
 machine's ``serve_send`` setting is not consulted, because a list does not touch a session.
 
 THE BODY of a ``PUT`` is ``{"items": [...]}``: the whole list in the order the person sees
-it. Each item has a ``text`` and may have a ``checked``; an item the list already holds
-carries the ``id`` a ``GET`` gave it, and one without an ``id`` is added as the person's. A
-device cannot state an item's author. An item of the orchestrator's must be sent as it was
-read: a ``PUT`` that edits, checks, unchecks or leaves out one is refused with 403 and
-changes nothing.
+it. Each item has a ``text`` and may have a ``checked`` and an ``anchor`` (KYO-996): one
+place in a session's chat, a record or a served file, in the shape :mod:`kyosei.cmd_agenda`
+states, where ``null`` removes it and an item sent without the key keeps the one it holds. An
+item the list already holds carries the ``id`` a ``GET`` gave it, and one without an ``id`` is
+added as the person's. A device cannot state an item's author. An item of the orchestrator's
+must be sent as it was read: a ``PUT`` that edits, checks, unchecks, anchors or leaves out one
+is refused with 403 and changes nothing.
 
 A STALE WRITER. The draft's rule: ``If-Match: <etag>`` replaces the list a ``GET`` returned
 and is refused with 412 and the current etag once anything has been saved since, by a device

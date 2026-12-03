@@ -797,3 +797,152 @@ def test_a_saved_list_is_announced_on_the_project_s_stream(bed: Bed, kyo, token:
     if "agenda" not in kinds:  # the brief's own store write may be announced first
         kinds.add(next_change(following))
     assert "agenda" in kinds
+
+
+# ------------------------------------------ KYO-996: an item anchored to a place to go back to
+
+REPLY = {
+    "kind": "anchor", "key": "r:msg_01", "session": OLD, "start": 3, "end": 40,
+    "words": "the migration leaves the old column in place", "exact": True,
+}
+RECORD = {"kind": "record", "id": "KYO-12.c3", "words": "KYO-12.c3 the list keeps anchors"}
+LINES = {
+    "kind": "path", "root": "code", "path": "docs/guide/README.md", "lines": [4, 9], "words": "w"
+}
+
+
+def test_an_item_keeps_its_anchor_through_an_edit_a_check_and_an_uncheck(
+    bed: Bed, kyo, token: str
+) -> None:
+    made = request(bed, "PUT", {"items": [{"text": "review this", "anchor": REPLY}]}, token,
+                   If_None_Match="*")[2]
+    (item,) = made["items"]
+    assert item["anchor"] == REPLY
+    etag = made["etag"]
+    for change in ({"text": "review this today"}, {"checked": True}, {"checked": False}):
+        # The page sends each item with the anchor it read.
+        sent = {"items": [{**item, **change}]}
+        status, _, saved = request(bed, "PUT", sent, token, If_Match=etag)
+        assert status == 200, saved
+        item, etag = saved["items"][0], saved["etag"]
+        assert item["anchor"] == REPLY, change
+    assert item["text"] == "review this today" and item["checked"] is False
+
+
+def test_a_save_that_leaves_the_anchor_out_keeps_it_and_null_removes_it(
+    bed: Bed, kyo, token: str, store_home: Path
+) -> None:
+    made = request(bed, "PUT", {"items": [{"text": "look", "anchor": RECORD}]}, token,
+                   If_None_Match="*")[2]
+    item = made["items"][0]
+    # A device whose page does not draw anchors sends the id, text and check, and no anchor.
+    older = {"items": [{"id": item["id"], "text": "look again", "checked": False}]}
+    status, _, saved = request(bed, "PUT", older, token, If_Match=made["etag"])
+    assert status == 200 and saved["items"][0]["anchor"] == RECORD
+    moved = {"items": [{"id": item["id"], "text": "look again", "anchor": LINES}]}
+    saved = request(bed, "PUT", moved, token, If_Match=saved["etag"])[2]
+    assert saved["items"][0]["anchor"] == LINES, "anchoring again replaces the anchor"
+    removed = {"items": [{"id": item["id"], "text": "look again", "anchor": None}]}
+    saved = request(bed, "PUT", removed, token, If_Match=saved["etag"])[2]
+    assert saved["items"][0]["anchor"] is None
+    assert "anchor" not in json.loads(agenda_file(store_home).read_text())["items"][0]
+
+
+def test_an_anchor_that_is_not_one_is_refused_and_a_well_formed_one_clears_it(
+    bed: Bed, token: str
+) -> None:
+    bad = [
+        "a string",
+        {"kind": "turn", "words": "w"},
+        {**RECORD, "digest": "sha256:00"},
+        {**REPLY, "key": "x:1"},
+        {**REPLY, "start": 5, "end": 5},
+        {**LINES, "lines": [9, 4]},
+        {**RECORD, "words": "w" * 3000},
+    ]
+    for anchor in bad:
+        status, _, refused = request(
+            bed, "PUT", {"items": [{"text": "a", "anchor": anchor}]}, token, If_None_Match="*"
+        )
+        assert status == 400 and "items[0].anchor" in refused["error"], (anchor, refused)
+    status, _, made = request(
+        bed, "PUT", {"items": [{"text": "a", "anchor": RECORD}]}, token, If_None_Match="*"
+    )
+    assert status == 201 and made["items"][0]["anchor"] == RECORD
+
+
+def test_a_device_may_not_anchor_the_orchestrator_s_item(bed: Bed, kyo, token: str) -> None:
+    mine, theirs, etag = _both_sides(bed, kyo, token)
+    status, _, refused = request(
+        bed, "PUT", {"items": [mine, {**theirs, "anchor": RECORD}]}, token, If_Match=etag
+    )
+    assert status == 403 and refused["reason"] == "orchestrator-item"
+    assert f"item {theirs['id']} is the orchestrator's" in refused["error"]
+    assert request(bed, "GET", None, token)[2]["etag"] == etag, "a refusal writes nothing"
+    # The remedy: the orchestrator's item as it was read, and the anchor on the person's.
+    status, _, saved = request(
+        bed, "PUT", {"items": [{**mine, "anchor": RECORD}, theirs]}, token, If_Match=etag
+    )
+    assert status == 200 and [item["anchor"] for item in saved["items"]] == [RECORD, None]
+
+
+def test_the_verb_and_the_prompt_hook_print_an_anchored_item_on_one_line(
+    bed: Bed, kyo, token: str
+) -> None:
+    sent = {"items": [{"text": "review", "anchor": REPLY}, {"text": "read", "anchor": RECORD},
+                      {"text": "fix", "anchor": LINES}, {"text": "plain"}]}
+    request(bed, "PUT", sent, token, If_None_Match="*")
+    orchestrator(kyo, "add", "--text", "the wave")
+
+    listed = orchestrator(kyo).out.splitlines()
+    assert listed[1:] == [
+        f"  [ ]   1  person        review (anchored to a reply in session {OLD[:8]}: "
+        '"the migration leaves the old column in place")',
+        "  [ ]   2  person        read (anchored to record KYO-12.c3)",
+        "  [ ]   3  person        fix (anchored to docs/guide/README.md lines 4-9 (code))",
+        "  [ ]   4  person        plain",
+        "  [ ]   5  orchestrator  the wave",
+    ]
+    assert kyo("agenda", "--session", OLD, "--json").json["items"][1]["anchor"] == RECORD
+
+    hook = _prompt_hook(kyo, OLD).out.splitlines()
+    assert hook[1:4] == [
+        f"  1 person: review (anchored to a reply in session {OLD[:8]}: "
+        '"the migration leaves the old column in place")',
+        "  2 person: read (anchored to record KYO-12.c3)",
+        "  3 person: fix (anchored to docs/guide/README.md lines 4-9 (code))",
+    ]
+    assert _prompt_hook(kyo, OLD).out == ""
+    # An anchor placed later changes what the hook prints, so it prints again.
+    read = request(bed, "GET", None, token)[2]
+    read["items"][3]["anchor"] = RECORD
+    request(bed, "PUT", {"items": read["items"]}, token, If_Match=read["etag"])
+    assert "4 person: plain (anchored to record KYO-12.c3)" in _prompt_hook(kyo, OLD).out
+
+
+def test_the_orchestrator_s_edit_and_check_keep_the_person_s_anchor(
+    bed: Bed, kyo, token: str
+) -> None:
+    request(bed, "PUT", {"items": [{"text": "mine", "anchor": REPLY}]}, token, If_None_Match="*")
+    orchestrator(kyo, "edit", "1", "--text", "mine, reworded")
+    orchestrator(kyo, "check", "1")
+    assert request(bed, "GET", None, token)[2]["items"][0]["anchor"] == REPLY
+
+
+def test_an_anchored_item_is_carried_into_the_next_session_with_its_anchor(
+    bed: Bed, kyo, token: str
+) -> None:
+    _open_session(kyo, OLD)
+    request(bed, "PUT", {"items": [{"text": "review", "anchor": REPLY}]}, token,
+            If_None_Match="*")
+
+    brief = _open_session(kyo, SESSION)
+
+    assert (
+        f"  person: review (anchored to a reply in session {OLD[:8]}: "
+        '"the migration leaves the old column in place") (carried into this session\'s list)'
+    ) in brief.out.splitlines()
+    (carried,) = items_of(kyo)
+    # The anchor still names the session it was made in, which has ended: the app opens it in
+    # History from there.
+    assert carried["anchor"] == REPLY
