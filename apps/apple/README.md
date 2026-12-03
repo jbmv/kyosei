@@ -616,7 +616,7 @@ file routes serve, under `sent_files`, and the page asks the app for it by that 
 too. An image is drawn as the image and any other file as a link by its name, which opens it in
 Files; a file in another session's scratchpad says that Files shows the followed session's. A
 file the server does not serve is named, with a sentence saying it is on the server's machine
-and not served, and a file that is no longer there says so. The History reader draws an ended
+and not served, and a file that is not there says so. The History reader draws an ended
 session's cards among its prompts and replies.
 
 ### Search in a view
@@ -788,7 +788,8 @@ leaves a Results button in the top bar that returns to the list. The side bar li
 results opened most recently as the server keeps them, so that every device shows the same
 list. Command-Shift-F opens the view. It needs a device token of any permission and a project
 that has opted in to reading transcripts. The logic is in `web/src/searchhistory.ts`, and the
-view itself is drawn in `web/src/chat.ts`.
+view itself is drawn in `web/src/chat.ts`. The reader draws a session's prompts and replies,
+and the cards of the files its agent sent with `SendUserFile` among them by time (KYO-993).
 
 A prompt or reply in the reader is anchored as one in the chat is (KYO-972): a right-click
 offers Anchor and Copy, and anchor mode takes a press on it. The anchor names the session the
@@ -892,8 +893,9 @@ the case in two situations:
   the network and mapping it, for example `/Users/name` to `/Volumes/name`, is one way to
   arrange this.
 
-Anything else, such as opening these files in the app itself or fetching them by another
-route, is left to whoever needs it. The mapping is in `localPath` in `web/src/files.ts`, and
+A file an agent sends with `SendUserFile` that lies outside the served roots is named in its
+card with the same menu, and is not fetched (KYO-993). Anything else, such as opening these
+files in the app itself or fetching them by another route, is left to whoever needs it. The mapping is in `localPath` in `web/src/files.ts`, and
 the check and the reveal are in `SessionFeed.files(body:)`.
 
 ## Running it

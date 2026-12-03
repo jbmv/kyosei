@@ -422,7 +422,7 @@ the lists hold such a call, the response, and the stream's `transcript` frame, a
 repositories, and the session's scratchpad directory as it recorded it with
 `kyo sessions scratch`) and the blob route would return it; `root`, `path` and, for the
 `scratch` root, `session` then say where to ask for it (see "Reading a project's files"). It
-is `gone` when the file lay under such a root and is no longer there, and `not-served`
+is `gone` when the path lies under such a root and no file is there, and `not-served`
 otherwise, with `reason` and `detail` saying why: `outside-every-root`, `scratch-not-recorded` for a session that
 recorded no scratchpad directory, or the file route's own reason for a file inside a root that
 it refuses, such as `not-shown` for a file git ignores. A path outside every root is placed by
