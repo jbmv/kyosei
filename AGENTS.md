@@ -33,6 +33,15 @@ If you work in a Kyosei dispatch worktree, run the tests that cover your change 
 `.venv/bin/python -m pytest <files>` and leave `make test`, which runs the whole suite
 (about four minutes across all cores), to whoever merges the work (KYO-297).
 
+The Mac app's check harness is not part of the suite. `make app-check` runs it on a Mac, in the
+login session that has the screen, and remains the way to run it there.
+`scripts/app-check-in-vm.sh run` runs the same target on the committed tree inside a macOS guest
+under Tart, with no window on the Mac and nothing of the Mac's own `kyo serve`, tmux servers or
+installed app touched; it needs Tart, the Xcode image in Tart's cache and one
+`scripts/app-check-in-vm.sh setup`, and exits with the harness's status, or with 75 when the
+guest or both places for macOS guests are in use. `apps/apple/README.md`, "The check build and
+its harness", describes both (KYO-944, KYO-997).
+
 ## This repository operates itself with Kyosei
 
 Kyosei tracks its own work in its own store, in the split layout: the store is a separate,

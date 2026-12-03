@@ -1224,3 +1224,74 @@ which exists only in a build with the condition:
 ```
 swift test --scratch-path .build/check -Xswiftc -DKYOSEI_CHECK --filter 'CheckChannelTests|CheckBuildTests'
 ```
+
+### The harness in a macOS guest
+
+`scripts/app-check-in-vm.sh` runs `make app-check` inside a macOS virtual machine that
+[Tart](https://tart.run) runs with no window (KYO-997). The check build, the test server, the
+private tmux server and the scripted session then all run in the guest's login session, so the
+run puts nothing on the screen of the Mac it is started from, does not need that Mac's session to
+be unlocked, and starts or stops nothing of that Mac's own `kyo serve`, tmux servers or installed
+app. `make app-check` on the Mac itself is unchanged and remains the run for a Mac with no guest.
+
+It needs Tart and, in Tart's cache, the image `ghcr.io/cirruslabs/macos-golden-gate-xcode:27.2`
+(macOS 27.2 with Xcode 27.2). The script clones that image and never pulls one. Apple's licence
+for macOS allows two macOS guests on a Mac; this project's guest is its own, `kyosei-app-check`,
+so that other projects' guests are neither changed nor waited on beyond that limit.
+
+```
+export TART_HOME=<Tart's home>              # the cached image and the guests
+export APP_CHECK_VM_WORK=<a folder>         # shared with the guest: commits sent, results
+scripts/app-check-in-vm.sh setup            # once: clone the image and install what it lacks
+scripts/app-check-in-vm.sh run              # make app-check on HEAD, in the guest
+scripts/app-check-in-vm.sh stop             # stop the guest; `remove` deletes it
+```
+
+**Setup.** `setup` clones the image, gives the guest a third of the Mac's cores and a quarter of
+its memory (at most 6 and 8 GB) and a display of 1920 by 1080 points, and installs with Homebrew
+each of uv, tmux and node that the guest's login shell does not find. The image has node 24; uv
+and tmux are installed. Python 3.12 and the virtual environment come from `make venv` in the
+guest, as on a Mac.
+
+**A run.** `run` checks the commit named by `APP_CHECK_VM_REF` (default `HEAD`; uncommitted
+changes are not sent). The commit is fetched into a bare repository in the work folder and from
+there into a clone on the guest's own disk, so the result file names the commit as a run on a
+Mac does, and the ignored build folders, `node_modules` and the virtual environment stay in the
+guest between runs. The guest is started if it is stopped and stopped afterwards, unless
+`APP_CHECK_VM_KEEP_RUNNING` is set. The run's folder is copied to
+`$APP_CHECK_VM_WORK/results/<time>-<sha>/`: `result.json`, `review.html`, the screenshots and
+`frontmost.jsonl` as the harness wrote them, with `log.txt` (the guest's output), `run.txt` (the
+script's lines and timings), `guest.txt` (the guest's system and tools), the app in front on the
+Mac through the run (`host-front.jsonl`, `host-front.json`) and the Mac's own `kyo serve`,
+installed app and tmux servers before and after (`host-processes-*.txt`). What is read of the
+Mac is recorded only. The command's exit status is that of `make app-check` in the guest.
+
+**One run at a time.** A second command finds the guest in use, says which command holds it, by
+which process and since when, and exits with 75; with `APP_CHECK_VM_WAIT` set to a number of
+seconds it waits that long first. When two other guests in Tart's home are running, the command
+names them and exits with 75, or waits as long. It exits with 69 when Tart, the image or a
+volume holding `TART_HOME` or the work folder is missing, and with 70 when the guest does not
+start or answer. `tests/test_kyo997_app_check_in_vm.py` checks the refusals against a stand-in
+for `tart`.
+
+**Measured on 2026-12-03**, on a Mac with 18 cores and 36 GB of memory, at the commit that
+added the script:
+
+| | What was found |
+|---|---|
+| Disk | The clone took no measurable space (`df` on the volume rose by 20 KB). `setup` added 486 MB. After the first run the volume's used space had risen by 5.4 GB from before the clone, and after the second by 4.6 GB; inside the guest the checkout with its builds is 408 MB and uv's Python and cache 117 MB, and the rest is the guest's own system writing to its disk. A run's results folder is about 10 MB |
+| First run | 402 s in all, from a stopped guest with nothing built: 379 s from the guest answering, of which the harness's pytest run took 320 s |
+| Later run | 345 s in all, from a stopped guest: 326 s from the guest answering, of which pytest took 294 s |
+| The Mac's screen | In both runs no process of Tart or of the guest was in front in about 3,000 samples, with the screen unlocked; in the guest the harness's own judgement found no process of the run in front |
+| Results | 49 of 51 tests passed in the first run and 50 in the second. Scenario C's fast quit failed in both (the server held no draft after the quit), and scenario L's restart failed once (tmux 3.8 in the guest answered "server exited unexpectedly", which `kyo serve` did not read as no server). Both passed in a run on the Mac the same hour; neither difference has been explained |
+
+**What a guest allows that the Mac's run does not**, from trials on the same day that are not
+yet scenarios. In the guest, the check build started with `KYOSEI_CHECK_ACTIVATE` did not become
+active by asking; a click posted to its title bar through the HID event tap made it the active
+app with a key window, and key presses posted the same way then reached the composer. The image
+already lets the Tart guest agent post events. An app in the guest can also use a `kyo serve` on
+the Mac, which listens on the loopback address only, through an SSH tunnel to the guest: with the
+guest's network interface taken down, and again with the tunnel's process killed, the check build
+showed "Not live since" and its connection log recorded the unsatisfied path and the failed
+reads, and once the interface was up and the tunnel answered again it returned to live within
+11 seconds. The tunnel did not outlast the interface's cut and was started again.

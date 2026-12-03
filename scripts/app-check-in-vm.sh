@@ -33,9 +33,10 @@
 # folders are kept and later runs build only what changed, and runs `make app-check` there. It
 # copies the run's folder (result.json, review.html, the screenshots, frontmost.jsonl) back to
 # $APP_CHECK_VM_WORK/results/<time>-<sha>/, beside log.txt (the guest's output), run.txt (this
-# script's lines), guest.txt (the guest's system and tools) and host-front.jsonl and
-# host-front.json (the app in front on this Mac through the run, and its judgement, recorded
-# only).
+# script's lines), guest.txt (the guest's system and tools), host-front.jsonl and
+# host-front.json (the app in front on this Mac through the run, and its judgement) and
+# host-processes-before.txt and -after.txt (this Mac's own `kyo serve`, installed app and tmux
+# servers). What is read of this Mac is recorded only; the exit status is the harness's.
 set -eu
 
 vm="${APP_CHECK_VM:-kyosei-app-check}"
@@ -231,10 +232,13 @@ acquire() {
 }
 
 # This Mac's own `kyo serve`, installed app and tmux servers, as `ps` lists them, with the time
-# each started, so that a run can show it left them as they were.
+# each started, so that a run can show it left them as they were. The test servers and private
+# tmux servers of check runs made on this Mac itself (`kyo serve --port 0`, sockets under
+# kyo-check-) come and go with those runs and are left out.
 host_processes() {
-    ps -axo pid=,lstart=,command= | grep -E 'kyo(sei)? serve|/Kyosei\.app/|(^|/| )tmux( |$)' \
-        | grep -v -e grep -e app-check-in-vm | sed 's/^ *//' | sort
+    ps -axo pid=,lstart=,command= | grep -E 'kyo(sei)? serve|/Kyosei\.app/|(^|/| )tmux(:| |$)' \
+        | grep -v -e grep -e app-check-in-vm -e 'kyosei serve --port 0' -e '/kyo-check-' \
+        | sed 's/^ *//' | sort
 }
 
 
@@ -278,9 +282,12 @@ run)
     host_processes > "$out/host-processes-before.txt" || true
     "$python" "$repo/apps/apple/check/frontmost.py" watch "$out/host-front.jsonl" &
     sampler_pid=$!
+    step() { "$python" "$repo/apps/apple/check/frontmost.py" mark "$out/host-front.jsonl" "$@" || true; }
     [ -n "${APP_CHECK_VM_KEEP_RUNNING:-}" ] || stop_on_exit=1
+    step "the guest's start"
     start
     answered=$(date +%s)
+    step "make app-check in the guest"
     status=0
     # shellcheck disable=SC2016
     { guest /bin/zsh -lc '/bin/sh "$0" in-guest "$1"' "$share/app-check-in-vm.sh" "$name" 2>&1 \
@@ -288,6 +295,7 @@ run)
         | tee "$out/log.txt"
     [ ! -f "$out/.status" ] || { status=$(cat "$out/.status"); rm -f "$out/.status"; }
     checked=$(date +%s)
+    step "the guest's stop"
     [ -n "${APP_CHECK_VM_KEEP_RUNNING:-}" ] || stop
     kill "$sampler_pid" 2> /dev/null || true
     wait "$sampler_pid" 2> /dev/null || true
@@ -312,9 +320,9 @@ PY
     ) || front="not judged"
     note "this Mac's screen: $front"
     if cmp -s "$out/host-processes-before.txt" "$out/host-processes-after.txt"; then
-        note "this Mac's kyo serve, Kyosei app and tmux processes: the same $(wc -l < "$out/host-processes-after.txt" | tr -d ' ') before and after"
+        note "this Mac's own kyo serve, Kyosei app and tmux servers: the same $(wc -l < "$out/host-processes-after.txt" | tr -d ' ') processes before and after"
     else
-        note "this Mac's kyo serve, Kyosei app and tmux processes changed during the run (by the run or by the person; see host-processes-*.txt)"
+        note "this Mac's own kyo serve, Kyosei app or tmux servers changed during the run; the run starts and stops none of them (see host-processes-*.txt)"
     fi
     note "checked $short in $vm; exit $status; $((checked - answered)) s from the guest answering to the end of the check, $(( $(date +%s) - began )) s in all"
     note "results in $out (result.json, review.html)"
