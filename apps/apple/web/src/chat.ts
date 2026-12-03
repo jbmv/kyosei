@@ -3,7 +3,7 @@
 // version replaces it in place.
 import { agentKind, shortModel } from "./agents";
 import {
-  type FilePlace, type Place, blockLines, drawnSpan, fileLine, lineWords, heldLine, lineAt, lineOf, nearest,
+  type FileLine, type FilePlace, type Place, type RecordLine, blockLines, drawnSpan, fileLine, lineWords, heldLine, lineAt, lineOf, nearest,
   placeAnchor, placeKey, recordLine as placedRecord, samePlace, sentenceAt, sourceIndex,
   placeNote, seenLines, sourceSpan, spanPlace,
 } from "./marks";
@@ -524,6 +524,14 @@ function drawPlaceLine(line: string): HTMLElement | null {
   const record = placedRecord(line);
   const file = record ? null : fileLine(line);
   if (!record && !file) return null;
+  return placeChip(record, file, line);
+}
+
+/**
+ * The chip for a place, from the words of a landed turn's line or, for a prompt just sent
+ * (KYO-999), from the place the composer held: one builder, so the two cannot differ.
+ */
+function placeChip(record: RecordLine | null, file: FileLine | null, line: string): HTMLElement {
   const chip = document.createElement("span");
   chip.className = "turn-anchor turn-place";
   chip.title = line;
@@ -544,6 +552,27 @@ function drawPlaceLine(line: string): HTMLElement | null {
     }));
   }
   return chip;
+}
+
+/** The chips and images the server's lines above a paragraph draw, from the marks the composer held. */
+function previewChips(marks: PreviewMark[]): HTMLElement[] {
+  const drawn: HTMLElement[] = [];
+  for (const item of marks.flatMap((mark) => mark.items)) {
+    if (item.kind === "record") {
+      drawn.push(placeChip({ id: item.id, words: item.words.startsWith(item.id) ? item.words.slice(item.id.length).trim() : item.words }, null, `on record ${item.id}`));
+    } else if (item.kind === "path") {
+      drawn.push(placeChip(null, {
+        root: item.root, path: item.path, session: item.session ?? null, lines: item.lines, words: item.words, selection: null,
+      }, `on file ${item.path}`));
+    } else if (item.kind === "file" && item.id && item.path) {
+      // The bytes were seeded under the attachment's id when the server took the file, so the
+      // image is drawn at once and asks for nothing (`drawAttached` asks only for what is not held).
+      const line = `attached ${item.path}`;
+      const read = line.match(ATTACHED_LINE);
+      if (read) drawn.push(drawAttached(line, read[1], read[2], read[3]));
+    }
+  }
+  return drawn;
 }
 
 /** A chip's quoted words as inline markdown; the chip's title and click keep the source words (KYO-758). */
@@ -635,7 +664,14 @@ function drawEmphasis(pieces: Piece[]): Node[] {
   });
 }
 
-function drawTurn(turn: Turn, session?: string): HTMLElement {
+/**
+ * KYO-999: what the composer held on a paragraph of a prompt just sent, which the server will
+ * write into the turn as lines above that paragraph. The preview is drawn from these, with the
+ * builders that draw the lines when they land.
+ */
+interface PreviewMark { line: number; items: Item[] }
+
+function drawTurn(turn: Turn, session?: string, marks: PreviewMark[] = []): HTMLElement {
   const element = document.createElement("div");
   element.className = "turn";
   const answers = drawAnswers(turn);
@@ -663,6 +699,10 @@ function drawTurn(turn: Turn, session?: string): HTMLElement {
     plain = [];
   };
   for (const [index, line] of (turn.text ?? "").split("\n").entries()) {
+    for (const chip of previewChips(marks.filter((mark) => mark.line === index))) {
+      flush(false);
+      element.append(chip);
+    }
     // Only the server writes above a prompt's first line, so the line is read there alone.
     const held = index === 0 ? drawHeld(line) : null;
     if (held) {
@@ -2577,6 +2617,9 @@ const kyo = {
     const upload = uploads.get(frame.ref);
     if (!upload) return;
     uploads.delete(frame.ref);
+    const bytes = uploadedData.get(frame.ref);
+    uploadedData.delete(frame.ref);
+    if (bytes && frame.id && /^[0-9a-f]{64}$/.test(frame.id)) imageData.set(`a:${frame.id}`, bytes);
     const { editor, item } = upload;
     // KYO-936: the answer is no edit of the person's, so a move made while the file was
     // uploading can still be undone; the move holds the same item, which is finished here.
@@ -5107,6 +5150,8 @@ function messageSegments(editor: EditorView): { kind: string; text: string }[] {
 let coldConfirm: EditorView | null = null;
 
 const uploads = new Map<string, { editor: EditorView; item: FileItem }>();
+/** KYO-999: an image's bytes as a data address, by the upload's ref, until the server names the file. */
+const uploadedData = new Map<string, string>();
 let nextUpload = 1;
 const THUMB_PX = 96;
 
@@ -5143,7 +5188,21 @@ async function attachFile(editor: EditorView, file: File, line = caretLine(edito
   for (let at = 0; at < bytes.length; at += 0x8000) {
     binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
   }
-  post("attach", { ref, type: file.type, name: item.name, data: btoa(binary) });
+  const data = btoa(binary);
+  // KYO-999: the bytes already held are what the preview and, later, the turn draw the
+  // attachment from, under its id once the server names it (`attached`), so neither asks.
+  if (file.type.startsWith("image/")) uploadedData.set(ref, `data:${file.type};base64,${data}`);
+  post("attach", { ref, type: file.type, name: item.name, data });
+}
+
+/** The places and files held on a prompt's paragraphs, for the preview drawn at the press (KYO-999). */
+function previewMarks(editor: EditorView): PreviewMark[] {
+  const marks = marksOf(editor);
+  return marks.ids.flatMap((id, line) => {
+    const items = (marks.items.get(id) ?? []).filter((item) => item.kind === "record" || item.kind === "path"
+      || (item.kind === "file" && item.id && !item.pending));
+    return items.length ? [{ line, items }] : [];
+  });
 }
 
 /** A prompt's marks as the server takes them: the line, its anchors and its tags. */
@@ -5227,7 +5286,7 @@ function attemptSend(editor: EditorView): void {
   composerNote.textContent = "Sending…";
   drawSending();
   // A prompt sent while the session works is held, and is shown in the held box instead.
-  if (screenState !== "working") showSentPreview(segments.map((segment) => segment.text).join(""));
+  if (screenState !== "working") showSentPreview(segments.map((segment) => segment.text).join(""), previewMarks(editor));
   post("send", { segments, marks: sentMarks(editor) });
 }
 
@@ -5275,13 +5334,18 @@ function waitsOnSomething(message: Held | null | undefined): boolean {
 /** How long a confirmed preview waits for its turn before it is taken away. */
 const SENT_PREVIEW_MS = 60_000;
 
-function showSentPreview(text: string): void {
+function showSentPreview(text: string, marks: PreviewMark[] = []): void {
   dropSentPreview();
   const at = new Date().toISOString();
-  const element = drawTurn({ id: "sending", at, text });
+  const element = drawTurn({ id: "sending", at, text }, undefined, marks);
+  // KYO-999: the links the landed turn is given (`linkPlaced`), from the text at the press.
+  // A path the server has already placed is a link at once; one not yet asked is asked, and
+  // linked when the answer comes, as in a turn.
+  pathContext.set(element, { mention: false });
   element.classList.add("sending");
   element.dataset.at = at;
   chat.append(element);
+  linkPaths(element);
   sentPreview = { element, text };
   drawEmptyChat();
   toEnd();
