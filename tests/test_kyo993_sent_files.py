@@ -55,7 +55,11 @@ def test_a_file_in_the_sessions_scratchpad_is_placed_there_and_fetched_through_t
 
     [entry] = placed(files, str(shot))
     assert entry["state"] == "served"
-    assert (entry["root"], entry["path"], entry["session"]) == ("scratch", "shots/after.png", SESSION)
+    assert (entry["root"], entry["path"], entry["session"]) == (
+        "scratch",
+        "shots/after.png",
+        SESSION,
+    )
     assert entry["name"] == "after.png" and entry["image"] is True
     assert entry["media_type"] == "image/png"
     # What the client asks for is the route, never the path on the server's machine.
@@ -70,7 +74,11 @@ def test_a_file_in_the_code_repository_is_placed_in_the_code_root(files: Served)
         str(files.code / "secret.env"),
         str(files.code / "docs" / "gone.png"),
     )
-    assert (tracked["state"], tracked["root"], tracked["path"]) == ("served", "code", "src/pixel.png")
+    assert (tracked["state"], tracked["root"], tracked["path"]) == (
+        "served",
+        "code",
+        "src/pixel.png",
+    )
     assert tracked["session"] is None
     assert (ignored["state"], ignored["reason"]) == ("not-served", "not-shown")
     assert (absent["state"], absent["reason"]) == ("gone", "gone")

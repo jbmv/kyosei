@@ -608,6 +608,16 @@ in the same card, which then says whether the question was answered. The answer 
 the person's: an option picked from the question is drawn as a chip with a tick under the
 question's words, and text typed in place of an option is marked `typed`, so that neither
 reads as a prompt the person wrote.
+A file an agent sends the person with `SendUserFile` is drawn the same way, as a card at its
+place in the turn and outside the run of tool calls, with the call's caption (KYO-993). The
+call names each file by its path on the server's machine; `kyo serve` places it in a root the
+file routes serve, under `sent_files`, and the page asks the app for it by that root and path
+(`files` with `want: "sent"`, answered as `filesSent`), so a window on another machine shows it
+too. An image is drawn as the image and any other file as a link by its name, which opens it in
+Files; a file in another session's scratchpad says that Files shows the followed session's. A
+file the server does not serve is named, with a sentence saying it is on the server's machine
+and not served, and a file that is no longer there says so. The History reader draws an ended
+session's cards among its prompts and replies.
 
 ### Search in a view
 
