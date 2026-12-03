@@ -1281,11 +1281,18 @@ class RelayedChannel:
 def relay(folder: Path, app: App) -> None:
     """The guest's side of :class:`RelayedChannel`: answer each request in turn on the app's
     channel, until a ``quit``, which ends the app as :meth:`App.quit` does and answers its exit
-    status, or until the file ``done`` appears in the folder."""
+    status, or until the file ``done`` appears in the folder.
+
+    A new file is looked for by listing the folder. Asked by its name, the guest's view of the
+    shared folder was measured to answer that a file written on the Mac did not exist for 46 s
+    after it was written, until another file was written beside it (KYO-1007)."""
     count = 0
-    while not (folder / "done").exists():
+    while True:
+        names = set(os.listdir(folder))
+        if "done" in names:
+            return
         request_file = folder / f"request-{count + 1}.json"
-        if not request_file.exists():
+        if request_file.name not in names:
             time.sleep(0.05)
             continue
         count += 1
