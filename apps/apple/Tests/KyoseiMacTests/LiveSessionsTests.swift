@@ -125,7 +125,7 @@ private let eachList = ["/v1/projects/alpha/sessions", "/v1/projects/beta/sessio
 
 @MainActor
 private func feed(_ server: LiveServe) -> SessionFeed {
-    SessionFeed(client: ServeClient(base: server.base, token: "kyo_test"), project: "")
+    SessionFeed(client: ServeClient(base: server.base, token: "kyo_token"), project: "")
 }
 
 @Suite(.serialized) struct LiveSessionsTests {
