@@ -23,7 +23,7 @@ this order so that most sessions cost one small file read:
 3. the session has a pane, and its screen is idle with an empty input box (a prompt, a dialog,
    a working turn and typed text each prevent it);
 4. no message is held for it (:mod:`kyosei.serve_held`);
-5. it is not in an idle period already messaged (below).
+5. it is not in an idle period already messaged, unless a subagent is running (below).
 
 The message goes through :func:`kyosei.serve_send.deliver_idle`, as typed keys, with a log row
 marked ``automatic`` whose reason is ``idle-timer``. The timer sends no slash command and no
@@ -35,9 +35,19 @@ person's, one the send log does not mark automatic, appears in its transcript la
 last idle-timer row. That state is read from the log and the transcript at each look and kept
 nowhere else, so a restart does not forget it.
 
-THE TEXT. One of two messages (:func:`message_text`), chosen by whether the pane's footer
-shows a subagent still running. Each begins by saying it was not typed by the person, and the
-same sentence is what a client draws it by (:mod:`kyosei.serve_sessions` marks the turn).
+REPEATS WHILE A SUBAGENT RUNS. A subagent can outlast the cache the first message refreshed,
+and the main chat would then return to a cold cache. While the pane's footer shows a subagent
+running, the timer therefore sends the warming message each time the cache comes within
+:data:`EXPIRY_WINDOW` again, whether or not a message was sent in the period. It stops
+:data:`REPEAT_LIMIT` after the person's last turn, so that a subagent that never ends does not
+keep a session warm indefinitely. With no subagent running, the closeout message is sent at
+most once per period, and not after a warming message in the same period.
+
+THE TEXT. One of three messages (:func:`message_text`): the closeout message, the first
+warming message, and the repeated warming message, chosen by whether the pane's footer
+shows a subagent still running and whether the period has been messaged already. Each
+begins by saying it was not typed by the person, and the same sentence is what a client draws it by
+(:mod:`kyosei.serve_sessions` marks the turn).
 """
 
 from __future__ import annotations
@@ -66,6 +76,9 @@ IDLE_AFTER = timedelta(minutes=30)
 #: A cache's ``expires_at`` must lie within this far ahead.
 EXPIRY_WINDOW = timedelta(minutes=5)
 
+#: Repeated warming messages stop this long after the person's last turn.
+REPEAT_LIMIT = timedelta(hours=6)
+
 #: How much of a transcript's end is read to find its latest entry's time.
 _TAIL_BYTES = 256 * 1024
 
@@ -80,9 +93,25 @@ def _clock_time(moment: datetime) -> str:
     return f"{moment.hour % 12 or 12}:{moment.minute:02d} {'AM' if moment.hour < 12 else 'PM'}"
 
 
-def message_text(minutes: int, expires_at: datetime, *, subagents: bool) -> str:
+def _duration(minutes: int) -> str:
+    hours, rest = divmod(minutes, 60)
+    if not hours:
+        return f"{minutes} minutes"
+    return f"{hours} hour{'s' if hours != 1 else ''} {rest} minutes"
+
+
+def message_text(
+    minutes: int, expires_at: datetime, *, subagents: bool, repeat: bool = False
+) -> str:
     """The message for a session idle ``minutes`` minutes whose cache expires at ``expires_at``
-    (a moment in the zone the reader keeps time in)."""
+    (a moment in the zone the reader keeps time in). ``repeat`` is a warming message sent after
+    an earlier one in the same idle period, where ``minutes`` runs from the person's last turn."""
+    if subagents and repeat:
+        return (
+            f"{AUTOMATED_PREFIX} the main chat has had no activity for {_duration(minutes)}, "
+            "and a subagent is still running. This message refreshes your prompt cache. "
+            "Nothing is asked of you right now."
+        )
     if subagents:
         return (
             f"{AUTOMATED_PREFIX} the main chat has had no activity for {minutes} minutes, and "
@@ -236,17 +265,26 @@ class IdleTimer:
         latest = latest_entry_at(live.transcript.path)
         if latest is None or now - latest < IDLE_AFTER:
             return False
-        if self._already_messaged(live, session_id):
+        period = self._period(live, session_id)
+        if period.unreadable:
             return False
         if self.server.held_messages.holds(session_id):
             return False
         screen = live.screen()
         if screen is None or screen.state != serve_send.IDLE_SCREEN or screen.input_text:
             return False
+        subagents = bool(screen.background.agents)
+        repeat = period.messaged
+        minutes = int((now - latest).total_seconds() // 60)
+        if repeat:
+            if not subagents:
+                return False
+            if period.person_at is not None and now - period.person_at >= REPEAT_LIMIT:
+                return False
+            if period.person_at is not None:
+                minutes = int((now - period.person_at).total_seconds() // 60)
         text = message_text(
-            int((now - latest).total_seconds() // 60),
-            expires.astimezone(self.tz),
-            subagents=bool(screen.background.agents),
+            minutes, expires.astimezone(self.tz), subagents=subagents, repeat=repeat
         )
         with self.server.held_messages.session_lock(session_id):
             if self.server.held_messages.holds(session_id):
@@ -265,26 +303,39 @@ class IdleTimer:
             )
         return outcome.outcome == "delivered"
 
-    def _already_messaged(self, live: Any, session_id: str) -> bool:
-        """Whether the last idle-timer message has had no turn of the person's since.
+    def _period(self, live: Any, session_id: str) -> _Period:
+        """Whether the idle period has had an idle-timer message, and when the person last spoke.
 
         A turn counts as the person's when the send log does not record it as an automatic
         send, so the turn the idle message itself made, and any later one the log marks, do not.
+        The period is the time since the person's last turn; a message sent before that turn
+        belongs to an earlier period.
         """
         sends = serve_send.automatic_sends(self.environ, session_id)
         timer = [send for send in sends if send.reason == serve_send.IDLE_TIMER]
         if not timer:
-            return False
-        since = timer[-1].at
+            return _Period(messaged=False, person_at=None)
         try:
             live.transcript.read()
             turns = live.transcript.turns
         except (OSError, subprocess.SubprocessError):
-            return True  # a transcript that cannot be read cannot show the person returned
+            return _Period(messaged=True, person_at=None, unreadable=True)
+        person_at: datetime | None = None
         for turn in turns:
             at = _moment(turn.timestamp)
-            if at is None or at <= since:
-                continue
-            if not serve_send.is_automatic_turn(sends, turn.timestamp, turn.full_text):
-                return False
-        return True
+            if at is not None and not serve_send.is_automatic_turn(
+                sends, turn.timestamp, turn.full_text
+            ):
+                person_at = at if person_at is None else max(person_at, at)
+        if person_at is not None and person_at > timer[-1].at:
+            return _Period(messaged=False, person_at=person_at)
+        return _Period(messaged=True, person_at=person_at or timer[0].at)
+
+
+class _Period:
+    """What the log and the transcript say of the current idle period."""
+
+    def __init__(self, *, messaged: bool, person_at: datetime | None, unreadable: bool = False):
+        self.messaged = messaged
+        self.person_at = person_at
+        self.unreadable = unreadable

@@ -989,7 +989,8 @@ serves, and sends a message to a session when all of these hold:
 - it has a pane, and its screen is idle with an empty input box: a prompt, a dialog, a working
   turn and text in the box each prevent it;
 - no message is held for it (see "Saved drafts and held messages");
-- it has not been sent a message already in this idle period.
+- it has not been sent a message already in this idle period, unless a subagent is running
+  (see "Repeats while a subagent runs").
 
 The message is typed as keys through the send path, never as a slash command or an interrupt.
 Its send-log row has the action `idle-message`, no device, `"automatic": true` and the reason
@@ -1007,6 +1008,19 @@ expiry again. After an idle-timer message a session is sent nothing more until a
 person's appears in its transcript later than that message, a turn the send log does not mark
 automatic. This is read from the log and the transcript at each look, so a restart does not
 forget it.
+
+**Repeats while a subagent runs.** A subagent can outlast the cache that a message refreshed. While
+the pane's footer shows a subagent running, the timer sends a warming message each time the cache
+comes within five minutes of expiry again, even though an earlier message was sent in the period.
+It reads:
+
+> Automated message from kyo serve, not typed by the person: the main chat has had no activity for H hours M minutes, and a subagent is still running. This message refreshes your prompt cache. Nothing is asked of you right now.
+
+The figure runs from the person's last turn. The repeats stop six hours after that turn
+(`REPEAT_LIMIT` in `serve_idle.py`), so that a subagent that never ends does not keep a session warm
+indefinitely. With no subagent running, the closeout message is sent at most once per idle period,
+and not after a warming message in the same period. The state is read from the log and the
+transcript, as above.
 
 **Not the person's words.** A transcript turn whose text the send log records as an automatic
 send to that session (a row with `"automatic": true` and outcome `sent`, matched by session, by the
