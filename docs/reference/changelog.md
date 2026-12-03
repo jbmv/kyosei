@@ -683,9 +683,12 @@ Dates are UTC, so a record completed in the evening west of Greenwich can carry 
 
 ## (no scope declared)
 
+- **2026-12-03** — `KYO-1010` (task) — kyo statusline records the names of rate-limit keys it does not recognise
 - **2026-12-03** — `KYO-1007` (task) — A check scenario cuts the connection between the app and kyo serve while the followed session ends and another starts
+- **2026-12-03** — `KYO-1006` (bug) — kyo serve answers 502 when tmux says its server exited unexpectedly
 - **2026-12-03** — `KYO-1004` (bug) — kyo serve's log is not bounded and holds one line for every polled read
 - **2026-12-03** — `KYO-1003` (bug) — A project whose store cannot be opened closes a session request without an answer
+- **2026-12-03** — `KYO-1002` (task) — One request reads the live sessions of every project
 - **2026-12-03** — `KYO-1001` (task) — A change of screen state redraws only the chat's last turn
 - **2026-12-03** — `KYO-999` (bug) — The preview of a sent prompt lacks the links and images the landed turn shows
 - **2026-12-03** — `KYO-998` (bug) — A path under a session's scratchpad directory written in a reply is not a link a client on another machine can open
