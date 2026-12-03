@@ -1,11 +1,13 @@
 """Scenario C of proposal KYO-942: quitting, in the check build (KYO-948; the hand check of
 KYO-782).
 
-Two tests. In the first, text is typed through ``key`` requests and ``quit`` is the very next
-request, so that the app is quit before the page's pause before a save has passed; the app
-started again shows every character. In the second the test server is suspended with SIGSTOP,
-text is typed and the app is quit; the server is resumed, and the app started again restores
-the text the server never acknowledged, with the line that says so.
+Two tests. In the first, once the app has read the session's draft, text is typed through
+``key`` requests and ``quit`` is the very next request, so that the app is quit before the
+page's pause before a save has passed; the app started again shows every character, from the
+server's draft and not from what the app keeps when a save is not acknowledged. In the second
+the test server is suspended with SIGSTOP, text is typed and the app is quit; the server is
+resumed, and the app started again restores the text the server never acknowledged, with the
+line that says so.
 
 The suspended server is the process the harness started, by the pid it recorded, and it is
 resumed in a ``finally`` so that a failed test cannot leave it stopped. The check build is
@@ -72,6 +74,24 @@ def _open(run: harness.Run, server: harness.Server, scenario: harness.Scenario) 
     return window
 
 
+def _wait_for_the_draft_read(server: harness.Server, session: str) -> None:
+    """Wait until the server holds a draft for the session, which the page saves, empty, a
+    pause after the app has handed it the session's draft (KYO-1008).
+
+    The composer's boxes are drawn before the app has read the session's draft, and until it
+    has, a save has nowhere to go: a quit then keeps the text on this machine, and the next
+    start restores it with a line that says so and saves it after the page's pause. Measured
+    in a guest, the read began about 0.1 s after the window was ready, so text typed and quit
+    at once could come before it, and the server was then read before the restored text had
+    been saved. The app saves only after the read, so a draft with an etag on the server shows
+    that the app can save what is typed next."""
+    harness.poll(
+        "the server to hold the session's draft, saved after the app read it",
+        lambda: server.get(f"sessions/{session}/draft").get("etag") is not None or None,
+        deadline=15,
+    )
+
+
 def _finish(scenario: harness.Scenario, run: harness.Run, window: Window, results, key: str):
     scenario.finish()
     results.measurements[f"scenario_{key}_seconds"] = scenario.seconds
@@ -88,6 +108,7 @@ def test_scenario_c_the_fast_quit(run: harness.Run, check_build: Path, results) 
     window = None
     try:
         window = _open(run, server, scenario)
+        _wait_for_the_draft_read(server, session)
         window.page.eval(
             "window.kyo.composer.select(0, window.kyo.composer.boxes()[0].text.length);"
         )
@@ -105,14 +126,23 @@ def test_scenario_c_the_fast_quit(run: harness.Run, check_build: Path, results) 
         with contextlib.suppress(harness.CheckError):
             window.wait_prompt(TYPED, "after the restart", deadline=10)
         held = [box["text"] for box in server.get(f"sessions/{session}/draft")["boxes"]]
+        # With no line saying the text was restored, it came back from the server's draft and
+        # not from what the app keeps when the server has not acknowledged a save at the quit
+        # (KYO-782), which scenario C2 checks; the server's draft is then the quit's own save,
+        # which was acknowledged before the app ended and so before it is read here.
         scenario.check(
             "C.fast-quit",
             "Text typed through `key` requests, once it is in the box, and followed at once by "
             "`quit` is whole when the app starts again, and the server holds it as the session's "
-            "draft. The page's own storage was removed between the two runs, so the text came "
-            "back from the server.",
-            window.prompt() == TYPED and status == 0 and held == [TYPED],
-            {"composer": window.prompt(), "server_draft": held, "quit_status": status},
+            "draft. The page's own storage was removed between the two runs, and the app says "
+            "nothing was restored, so the text came back from the server.",
+            window.prompt() == TYPED and status == 0 and held == [TYPED] and window.note() == "",
+            {
+                "composer": window.prompt(),
+                "note": window.note(),
+                "server_draft": held,
+                "quit_status": status,
+            },
             look="after-the-fast-quit",
         )
     except Exception as failure:

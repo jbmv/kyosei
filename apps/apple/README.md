@@ -1262,10 +1262,14 @@ project and follows its session, the prompts survive a quit and a start, and a s
 the server no longer lists shows the list of projects. A second test, with no live session,
 saves a tagged prompt to the project's draft as another device would, and checks that the app
 shows it, that a session started has it once in its composer, and that a session ended with an
-unsent prompt leaves it to the next. Scenario C types through the `key` request, waits for the
-text to be in the box, and sends `quit` as the very next request; between the two runs the page's
-own storage under the run's substitute home is removed, so that the text restored can only have
-come from the server or from what the app kept in its defaults. A second test suspends the test
+unsent prompt leaves it to the next. Scenario C waits until the server holds the session's
+draft, which the page saves only after the app has read it, then types through the `key`
+request, waits for the text to be in the box, and sends `quit` as the very next request; between
+the two runs the page's own storage under the run's substitute home is removed, so that the text
+restored can only have come from the server or from what the app kept in its defaults, and the
+check requires that no line says it was restored, so that it came from the server. Without the
+first wait the text could be typed before the app had read the draft, when a save has nowhere to
+go and the quit keeps the text in the app's defaults instead (KYO-1008). A second test suspends the test
 server with SIGSTOP, to the pid the harness recorded for it and resumed in a `finally`, types,
 quits, and starts the app again once the server answers, expecting the text and the line that
 says it was restored. A `quit` sent before the page has taken its first key leaves the
@@ -1344,7 +1348,7 @@ added the script:
 | First run | 402 s in all, from a stopped guest with nothing built: 379 s from the guest answering, of which the harness's pytest run took 320 s |
 | Later runs | 345 s in all from a stopped guest (326 s from the guest answering, of which pytest took 294 s), and 327 s with the guest left running by the run before (pytest 308 s) |
 | The Mac's screen | In each run no process of Tart or of the guest was in front in about 3,000 samples, with the screen unlocked; in the guest the harness's own judgement found no process of the run in front |
-| Results | Of 51 tests, 49 passed in the first run, 50 in the second and 51 in the third. Scenario C's fast quit failed in the first two (the server held no draft after the quit), and scenario L failed in the first (a start answered 502, because tmux 3.8 in the guest said "server exited unexpectedly", which `kyo serve` does not read as no server). A run on the Mac in the same hour passed both; neither failure has been explained |
+| Results | Of 51 tests, 49 passed in the first run, 50 in the second and 51 in the third. Scenario C's fast quit failed in the first two (the server held no draft after the quit), and scenario L failed in the first (a start answered 502, because tmux 3.8 in the guest said "server exited unexpectedly", which `kyo serve` does not read as no server). A run on the Mac in the same hour passed both. Scenario C's failure was the scenario's: it typed and quit before the app had read the session's draft, so the app kept the text and restored it, with its line, and the server was read before the restored text was saved (KYO-1008). Scenario L's has not been explained |
 
 **What a guest allows that the Mac's run does not**, from trials on the same day that are not
 yet scenarios. In the guest, the check build started with `KYOSEI_CHECK_ACTIVATE` did not become
