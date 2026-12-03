@@ -1041,6 +1041,19 @@ feed through a wake and exist only in a check build:
 swift test --scratch-path .build/check -Xswiftc -DKYOSEI_CHECK --filter WakeTests
 ```
 
+### Sampling the app during a stall
+
+`scripts/sample-app.sh` samples the running Kyosei process and its web content processes for
+five seconds each with the system's `sample` tool, all at once, and writes one file per process
+to `~/kyosei/samples/`, named with the date, time, role and pid
+(`20261203-111711-app-24147.txt`). Run it while the app is sluggish, for example when a click
+on the scratchpad is not answered after switching to the window, and give the orchestrator the
+folder: the app file shows what holds the main thread, and the web content file shows whether
+the page's script is running. WebKit starts web content processes through launchd, so they are
+not children of the app; the script takes the WebContent processes that started no earlier than
+the app, which may include one of another application opened after it. An optional argument
+sets the number of seconds.
+
 ## The check build and its harness
 
 <!-- governs:
