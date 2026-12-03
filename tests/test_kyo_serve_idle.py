@@ -319,7 +319,9 @@ def test_the_repeats_stop_six_hours_after_the_persons_last_turn(bed: Bed, store_
     # repeat is sent, and from six hours on none is.
     near = LAST + serve_idle.REPEAT_LIMIT - timedelta(minutes=1)
     assert _next_look(bed, store_home, idle, near, NOW + timedelta(seconds=20)) == [OLD]
-    past = LAST + serve_idle.REPEAT_LIMIT + timedelta(minutes=1)
+    # Long enough after the reply to that repeat for the session to count as idle again, so
+    # that only the limit can be what withholds the message.
+    past = near + timedelta(minutes=55)
     assert _next_look(bed, store_home, idle, past, near + timedelta(seconds=20)) == []
     assert len(idle_rows(store_home)) == 2
 
