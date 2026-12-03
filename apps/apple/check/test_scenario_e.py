@@ -69,6 +69,9 @@ SCRIPT: dict[str, Any] = {
 
 CHAT = "document.getElementById('chat').textContent"
 
+#: What the line under the composer says while the terminal shows a question.
+ANSWER_IN_THE_TERMINAL = "Waiting for your answer in the terminal"
+
 
 def _type_and_send(page: harness.Channel, text: str) -> dict[str, Any]:
     """Type ``text`` into the prompt's box with key events, press Send, and return what the
@@ -383,6 +386,20 @@ def _question(scenario: harness.Scenario, page: harness.Channel, run: harness.Ru
     rows = [json.loads(line) for line in _transcript(run).read_text("utf-8").splitlines()]
     after = rows[[row["uuid"] for row in rows].index(prompt["uuid"]) + 1 :]
     hooks = [row for row in run.session_events("hook") if row["hook_event"] == "PreToolUse"]
+    # The card is drawn from the session's hook, which Claude Code runs before it opens the
+    # question's dialog, and the line under the composer from the server's next read of the
+    # pane, which is half a second or more later and is sent as a frame of its own. Read with
+    # the card, the line still named the call in one guest run of ten (KYO-1011), so it is
+    # waited for, and what it says is the assertion's to judge.
+    shown = time.monotonic()
+    with contextlib.suppress(harness.CheckError):
+        page.wait(
+            "the line under the composer to say the session waits for an answer",
+            "return document.getElementById('working-text').textContent === text;",
+            text=ANSWER_IN_THE_TERMINAL,
+            deadline=10,
+        )
+    line = page.eval("return document.getElementById('working-text').textContent;")
     scenario.check(
         "Q.open",
         "With the session's hook, the question reaches the chat while its dialog is open and "
@@ -398,8 +415,12 @@ def _question(scenario: harness.Scenario, page: harness.Channel, run: harness.Ru
     scenario.check(
         "Q.waiting",
         "The line under the composer says the session waits for an answer in the terminal.",
-        card["line"] == "Waiting for your answer in the terminal",
-        card["line"],
+        line == ANSWER_IN_THE_TERMINAL,
+        {
+            "line": line,
+            "line_with_the_card": card["line"],
+            "seconds_from_the_card": round(time.monotonic() - shown, 2),
+        },
     )
     # Answered as a person does, in the terminal: Return takes the first option.
     run.tmux("send-keys", "-t", "=CHK:", "Enter")
