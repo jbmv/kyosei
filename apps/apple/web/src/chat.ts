@@ -851,7 +851,7 @@ function answersOf(call: ToolCall): Map<string, string> {
  * the terminal shows a question. The transcript holds its words before it is answered.
  */
 function pendingQuestion(): ToolCall | null {
-  if (sessionEnded || screenState !== "ask-user-question") return null;
+  if (sessionEnded || !(screenState === "ask-user-question" || cardAsks())) return null;
   let last: ToolCall | null = null;
   for (const call of calls.values()) {
     if (call.name === "AskUserQuestion" && (!last || call.at >= last.at)) last = call;
@@ -1235,15 +1235,29 @@ function backgroundWords(): string {
   return parts.length ? `${parts.join(", ")} in the background` : "working in the background";
 }
 
+/**
+ * KYO-1013: a question's card, which the session's hook sends before the dialog is on the
+ * screen, says a question is open while the screen is still read as working. It counts until
+ * the screen says so itself, or the call is answered or withdrawn.
+ */
+function cardAsks(): boolean {
+  if (sessionEnded || screenState !== "working") return false;
+  for (const id of pendingCalls) {
+    const call = calls.get(id);
+    if (call?.name === "AskUserQuestion" && !call.result) return true;
+  }
+  return false;
+}
+
 /** Whether the terminal shows a prompt only the person can answer: a permission or a question. */
 function askingInTerminal(): boolean {
-  return screenState === "permission-prompt" || screenState === "ask-user-question";
+  return screenState === "permission-prompt" || screenState === "ask-user-question" || cardAsks();
 }
 
 function workingWords(): string {
   if (sessionEnded) return "";
   if (screenState === "permission-prompt") return "Waiting for permission in the terminal";
-  if (screenState === "ask-user-question") return "Waiting for your answer in the terminal";
+  if (screenState === "ask-user-question" || cardAsks()) return "Waiting for your answer in the terminal";
   let words = "";
   // KYO-961: the terminal shows a subagent, and nothing is typed into it until it shows the session.
   if (screenState === "subagent-view") {

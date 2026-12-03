@@ -257,3 +257,30 @@ test("an answer picked from a question's options is drawn as a choice from that 
   assert.equal(several.text, multi.text);
   for (const plain of [before, disbelieved]) assert.deepEqual([plain.answer, plain.parts.length, plain.text], [false, 0, "The page"]);
 });
+
+test("a question's card says the session waits for an answer while the screen is still read as working, until the screen follows or the call is withdrawn (KYO-1013)", async (t) => {
+  if (!page) return t.skip("no Chrome on this machine");
+  const line = `(() => { const w = document.getElementById("working"); return { hidden: w.hidden, text: w.textContent, idle: w.classList.contains("idle") }; })()`;
+  const opened = await openWaiting();
+  await opened.run(`window.kyo.screen({ screen: { state: "working" } })`);
+  assert.equal((await opened.run<{ text: string }>(line)).text.includes("Waiting for"), false);
+  // The card arrives before the frame that reads the dialog.
+  await opened.run(`window.kyo.apply(${JSON.stringify({ pending_tool_calls: [pending] })})`);
+  let now = await opened.run<{ hidden: boolean; text: string; idle: boolean }>(line);
+  assert.deepEqual([now.hidden, now.idle], [false, true]);
+  assert.match(now.text, /Waiting for your answer in the terminal/);
+  assert.equal((await opened.run<Card>(card)).waiting, true);
+  // The screen then says so itself.
+  await opened.run(`window.kyo.screen({ screen: { state: "ask-user-question" } })`);
+  assert.match((await opened.run<{ text: string }>(line)).text, /Waiting for your answer in the terminal/);
+  // Withdrawn while the screen reads working: the line follows the screen.
+  await opened.run(`window.kyo.screen({ screen: { state: "working" } })`);
+  await opened.run(`window.kyo.apply(${JSON.stringify({ pending_tool_calls: [] })})`);
+  now = await opened.run(line);
+  assert.deepEqual([now.idle, /Waiting for/.test(now.text)], [false, false]);
+  // Answered: the same.
+  await opened.run(`window.kyo.apply(${JSON.stringify({ pending_tool_calls: [pending] })})`);
+  await opened.run(`window.kyo.apply(${JSON.stringify({ tool_calls: [recorded(ANSWERED)], pending_tool_calls: [] })})`);
+  now = await opened.run(line);
+  assert.deepEqual([now.idle, /Waiting for/.test(now.text)], [false, false]);
+});
