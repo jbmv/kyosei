@@ -69,6 +69,9 @@ SCRIPT: dict[str, Any] = {
 
 CHAT = "document.getElementById('chat').textContent"
 
+#: What the line under the composer says while the terminal shows a question.
+ANSWER_IN_THE_TERMINAL = "Waiting for your answer in the terminal"
+
 
 def _type_and_send(page: harness.Channel, text: str) -> dict[str, Any]:
     """Type ``text`` into the prompt's box with key events, press Send, and return what the
@@ -138,11 +141,7 @@ def test_scenario_e_chat_while_a_session_works(
             )
         except harness.CheckError:
             pass
-        for name, source in (("serve.log", server.log), ("session.jsonl", run.session_log)):
-            if source.exists():
-                (conftest.OUT / f"E-{name}").write_text(source.read_text("utf-8"), "utf-8")
-        pane = run.tmux("capture-pane", "-p", "-t", "=CHK:").stdout
-        (conftest.OUT / "E-pane-at-failure.txt").write_text(pane, encoding="utf-8")
+        _keep_logs(run, server)
         raise
     finally:
         if scenario.seconds is None:
@@ -158,9 +157,22 @@ def test_scenario_e_chat_while_a_session_works(
         f"{assertion.id}: {assertion.text} ({assertion.detail})"
         for assertion in scenario.failed() + question.failed()
     ]
+    if failed:
+        # A failed assertion keeps what an exception keeps: without the server's log and the
+        # session's, a failed check shows only what the page said at the read (KYO-1011).
+        _keep_logs(run, server)
     assert not failed, "\n".join(failed)
     assert harness.calls_reaching_another_socket(run.tmux_log, run.tmux_socket) == []
     assert harness.leftover_check_builds() == []
+
+
+def _keep_logs(run: harness.Run, server: harness.Server) -> None:
+    """Copy the test server's log, the scripted session's log and its pane to the results."""
+    for name, source in (("serve.log", server.log), ("session.jsonl", run.session_log)):
+        if source.exists():
+            (conftest.OUT / f"E-{name}").write_text(source.read_text("utf-8"), "utf-8")
+    pane = run.tmux("capture-pane", "-p", "-t", "=CHK:").stdout
+    (conftest.OUT / "E-pane-at-failure.txt").write_text(pane, encoding="utf-8")
 
 
 def _start(
@@ -383,6 +395,20 @@ def _question(scenario: harness.Scenario, page: harness.Channel, run: harness.Ru
     rows = [json.loads(line) for line in _transcript(run).read_text("utf-8").splitlines()]
     after = rows[[row["uuid"] for row in rows].index(prompt["uuid"]) + 1 :]
     hooks = [row for row in run.session_events("hook") if row["hook_event"] == "PreToolUse"]
+    # The card is drawn from the session's hook, which Claude Code runs before it opens the
+    # question's dialog, and the line under the composer from the server's next read of the
+    # pane, which is half a second or more later and is sent as a frame of its own. Read with
+    # the card, the line still named the call in one guest run of ten (KYO-1011), so it is
+    # waited for, and what it says is the assertion's to judge.
+    shown = time.monotonic()
+    with contextlib.suppress(harness.CheckError):
+        page.wait(
+            "the line under the composer to say the session waits for an answer",
+            "return document.getElementById('working-text').textContent === text;",
+            text=ANSWER_IN_THE_TERMINAL,
+            deadline=10,
+        )
+    line = page.eval("return document.getElementById('working-text').textContent;")
     scenario.check(
         "Q.open",
         "With the session's hook, the question reaches the chat while its dialog is open and "
@@ -398,8 +424,12 @@ def _question(scenario: harness.Scenario, page: harness.Channel, run: harness.Ru
     scenario.check(
         "Q.waiting",
         "The line under the composer says the session waits for an answer in the terminal.",
-        card["line"] == "Waiting for your answer in the terminal",
-        card["line"],
+        line == ANSWER_IN_THE_TERMINAL,
+        {
+            "line": line,
+            "line_with_the_card": card["line"],
+            "seconds_from_the_card": round(time.monotonic() - shown, 2),
+        },
     )
     # Answered as a person does, in the terminal: Return takes the first option.
     run.tmux("send-keys", "-t", "=CHK:", "Enter")
